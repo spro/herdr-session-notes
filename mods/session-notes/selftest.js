@@ -5,7 +5,7 @@
 // The self-test only runs on a note whose file name has "session-notes-selftest" in it.
 import { appHome, notify } from "herdr";
 import * as fs from "fs/promises";
-import { block } from "./blocks.js";
+import { block, parse } from "./blocks.js";
 
 const DIR = () => `${appHome()}/data/session-notes-test`;
 const wait = (cx, ms) => new Promise((done) => cx.timer.after(ms, () => done()));
@@ -127,6 +127,23 @@ export async function selftest(view, cx) {
     await wait(cx, 50);
     await key("backspace");
     check("Backspace at a heading's start makes it a paragraph", view.blocks[1].type === "p", view.blocks[1]);
+
+    // The brief a new agent gets when started from a nested to-do.
+    view.blocks = parse([
+      "# Checkout revamp", "", "## Payments", "",
+      "- [ ] Support Apple Pay",
+      "  - [ ] fix the redirect after 3DS",
+      "    - happens only on Safari",
+      "    - see the sandbox logs",
+      "- [ ] refunds", "",
+    ].join("\n"));
+    view.syncFields();
+    const nested = view.blocks.findIndex((b) => b.text.startsWith("fix the redirect"));
+    const brief = view.brief(nested, "fix the redirect after 3DS");
+    check("a new agent's brief has the line, its section, its parent and what's under it",
+      brief.startsWith("fix the redirect after 3DS") && brief.includes("Section: Checkout revamp › Payments")
+      && brief.includes("Part of: Support Apple Pay") && brief.includes("- happens only on Safari")
+      && !brief.includes("refunds"), brief);
   } catch (e) {
     results.push({ step: "crash", ok: false, got: String(e?.stack ?? e) });
   }

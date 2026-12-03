@@ -828,7 +828,8 @@ export default class Notes extends View {
     // The rest of the line it was started from is the agent's first message: the "@name" only
     // names the tab, links read as their names, and formatting marks drop.
     const line = this.read(st);
-    const task = plainText(line.slice(0, m.start) + " " + line.slice(end)).trim();
+    const ask = plainText(line.slice(0, m.start) + " " + line.slice(end)).trim();
+    const task = this.brief(this.indexOf(b.id), ask);
     try { localStorage.setItem("lastAgent", agent.argv.join(" ")); } catch {}
     this.agentChoices = null; // re-read next time, with this one on top
     cx.spawn(async (cx) => {
@@ -849,6 +850,53 @@ export default class Notes extends View {
       if (made.terminal) run("pane.focus", { terminal: made.terminal });
       cx.notify();
     });
+  }
+
+  // The first message for an agent started from a line: the line, then where it sits in the
+  // note (headings above, the items it's nested in, the items under it, sessions linked there),
+  // so the agent knows what it's for. Empty when the line says nothing and has no context.
+  brief(i, ask) {
+    const blocks = this.blocks, b = blocks[i];
+    if (!b) return ask;
+    const text = (x) => plainText(x.text).trim();
+    // Headings above: the nearest of each higher level, outermost first.
+    const heads = [];
+    let level = 4;
+    for (let k = i - 1; k >= 0 && level > 1; k--) {
+      const h = /^h(\d)$/.exec(blocks[k].type);
+      if (h && +h[1] < level) { heads.unshift(text(blocks[k])); level = +h[1]; }
+    }
+    // Items it's nested in, and items nested under it.
+    const parents = [], children = [];
+    if (LIST.has(b.type)) {
+      let indent = b.indent ?? 0;
+      for (let k = i - 1; k >= 0 && indent > 0 && LIST.has(blocks[k].type); k--) {
+        if ((blocks[k].indent ?? 0) < indent) { parents.unshift(text(blocks[k])); indent = blocks[k].indent ?? 0; }
+      }
+      for (let k = i + 1; k < blocks.length && LIST.has(blocks[k].type) && (blocks[k].indent ?? 0) > (b.indent ?? 0); k++) {
+        const c = blocks[k];
+        children.push(`${"  ".repeat((c.indent ?? 0) - (b.indent ?? 0) - 1)}- ${c.type === "todo" ? `[${c.checked ? "x" : " "}] ` : ""}${text(c)}`);
+      }
+    }
+    // Sessions linked on this line, its parents and its children (not the new one, which isn't made yet).
+    const scope = [b.text, ...blocks.slice(i + 1, i + 1 + children.length).map((c) => c.text)];
+    for (let k = i - 1, n = parents.length; k >= 0 && n > 0; k--) if (parents.includes(text(blocks[k]))) { scope.push(blocks[k].text); n--; }
+    const related = [];
+    for (const md of scope) for (const lm of md.matchAll(LINK)) {
+      const r = resolve(lm[3], lm[4]);
+      const name = r?.title || lm[1];
+      const entry = `${name} (${r ? chipStatus(r) || "open" : "closed"})`;
+      if (name && !related.includes(entry)) related.push(entry);
+    }
+    if (!ask && !heads.length && !parents.length && !children.length) return "";
+    const out = [ask || "Work on the item below from my session note."];
+    out.push("", `This comes from my herdr session note (${tidyHome(this.path)}).`);
+    if (heads.length) out.push(`Section: ${heads.join(" › ")}`);
+    if (parents.length) out.push(`Part of: ${parents.join(" › ")}`);
+    if (children.length) out.push("Under it:", ...children);
+    if (related.length) out.push(`Related sessions: ${related.join(", ")}`);
+    out.push("", "The note links this line to your tab: `session-note mine` shows it and `session-note show` the whole note. When it's done, tick it with `session-note check`, and add what you find under it.");
+    return out.join("\n");
   }
 
   // The @ menu, placed under the caret's line from row heights and the wrap estimate.
