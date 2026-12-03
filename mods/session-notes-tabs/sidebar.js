@@ -1,3 +1,4 @@
+// Copy of Herdr's sheet-tabs mod (0.1.19, Apache 2.0), unchanged; main.js imports it.
 import { layout, layoutOptions, run, setShared, shared, window } from "herdr";
 
 export const SIDEBAR = { id: "sidebar" };

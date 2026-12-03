@@ -40,3 +40,11 @@ herdr-app do layout.switch '{"name":"session-notes"}'  # then press Notes in the
 - `mods/session-notes/tests/realtest.sh` tests it in the running app: a scripted self-test
   (`herdr-app do session-notes.selftest`), then real keystrokes through Hammerspoon's `hs` CLI.
   It uses a scratch space and removes it afterwards.
+
+## License
+
+Apache 2.0, see [LICENSE](LICENSE).
+
+`layouts/session-notes.json` and `mods/session-notes-tabs/` (`main.js`, `sidebar.js`) are
+copies of Herdr's `main` layout and `sheet-tabs` mod, also Apache 2.0 ([Herdr's license](licenses/herdr-LICENSE)).
+The changes add the notes panel to the layout and a Notes button to the tab bar.

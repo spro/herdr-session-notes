@@ -1,3 +1,4 @@
+// Changed copy of Herdr's sheet-tabs mod (0.1.19, Apache 2.0): adds a Notes panel button.
 import { View, div, svg, image } from "gpui-kit";
 import { Button, h_flex, Scrollbar, ScrollHandle } from "gpui-base";
 import { spaces, panes, checking, run, openOverlay, theme, window, shared, setShared, layout, settings } from "herdr";
