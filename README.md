@@ -30,8 +30,8 @@ its parts of the note when they change.
 herdr-app do layout.switch '{"name":"session-notes"}'  # then press Notes in the tab bar
 ```
 
-`layouts/session-notes.json` is Herdr's `main` layout with the notes panel added;
-`mods/session-notes-tabs` is Herdr's tab bar with a Notes button.
+`layouts/session-notes.json` is Herdr's 0.1.19 `main` layout with the notes panel added;
+`mods/session-notes-tabs` is Herdr's `sheet-tabs` tab bar with a Notes button.
 
 ## Develop
 

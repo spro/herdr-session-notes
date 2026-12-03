@@ -6,7 +6,7 @@ import { View, div, svg, image } from "gpui-kit";
 import { h_flex, v_flex, EditorState, Editor, TextView, TextareaState, Textarea } from "gpui-base";
 import {
   spaces, agents, panes, focused, theme, settings, run, exec, home, appHome, checking, knownAgents, notify,
-  readTextFile, writeTextFile, watchFolder, window, nextCommand,
+  readTextFile, writeTextFile, watchFolder, window, nextCommand, props,
 } from "herdr";
 import * as fs from "fs/promises";
 import { dump, selftest } from "./selftest.js";
@@ -118,15 +118,14 @@ function tabLabel(t) {
   return (t.name === prog || !t.named) && telling ? live : base;
 }
 
-// The status a session chip shows: "needs you", "working 12m", "done", "idle", or "closed".
+// The status a session chip shows, with how long it has been that way when that's known:
+// "needs you 5m", "working 12m", "done 2m", "idle", or "closed".
 function chipStatus(r) {
   if (!r) return "closed";
-  if (r.status === "blocked") return "needs you";
-  if (r.status === "working") {
-    const since = r.tab?.working_since;
-    return since ? `working ${ago(since)}` : "working";
-  }
-  return r.status ? STATUS_WORD[r.status] : "";
+  const word = r.status ? STATUS_WORD[r.status] : "";
+  if (!["blocked", "working", "done"].includes(r.status)) return word;
+  const since = (r.agent?.status === r.status && r.agent.since) || (r.status === "working" && r.tab?.working_since);
+  return since ? `${word} ${ago(since)}` : word;
 }
 
 // Where a herdr link points now: its tab, space or terminal, and the status to show.
@@ -1215,10 +1214,18 @@ export default class Notes extends View {
     const name = this.path ? this.path.split("/").pop().replace(/\.md$/i, "") : "Notes";
     const state = this.conflict != null ? "" : this.dirty ? "Saving…" : "";
 
-    const header = h_flex().h(42).flex_none().px(14).gap(6).items_center().border_b(1).border_color(t.border)
-      .child(v_flex().flex_1().min_w(0).overflow_hidden()
+    // Bare (the 0.1.19 layout's panel, like Files and Changes there): no frame of its own, a
+    // single 32px header line with the folder beside the name.
+    const bare = props()?.bare === true;
+    const folder = this.path ? tidyHome(this.path).replace(/\/[^/]*$/, "") : "";
+    const header = h_flex().h(bare ? 32 : 42).flex_none().px(14).gap(6).items_center()
+      .when(!bare, (el) => el.border_b(1).border_color(t.border))
+      .when(bare, (el) => el.text_size(12.5)
+        .child(div().flex_none().max_w_1_2().font_medium().truncate().child(name))
+        .child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(folder)))
+      .when(!bare, (el) => el.child(v_flex().flex_1().min_w(0).overflow_hidden()
         .child(div().w_full().font_semibold().truncate().child(name))
-        .when(Boolean(this.path), (el) => el.child(div().w_full().text_size(10.5).text_color(t.dim).truncate().child(tidyHome(this.path).replace(/\/[^/]*$/, "")))))
+        .when(Boolean(folder), (el) => el.child(div().w_full().text_size(10.5).text_color(t.dim).truncate().child(folder)))))
       .when(Boolean(state), (el) => el.child(div().text_size(11).text_color(t.dim).child(state)))
       .when(Boolean(this.path), (el) => el
         .child(this.button(t, "notes-link", this.picker ? "Cancel" : "+ Session", (cx) => { this.picker = !this.picker; cx.notify(); }))
@@ -1240,8 +1247,9 @@ export default class Notes extends View {
       : this.source ? div().flex_1().min_h(0).p(8).child(Editor.new(this.source).font_family(font.font_family).text_size(13).size_full())
       : this.document(t);
 
-    return v_flex().id("session-notes").key_context("SessionNotes").size_full().min_h(0).rounded(10).overflow_hidden()
-      .bg(t.background).border_1().border_color(t.border).text_color(t.foreground).text_size(14)
+    return v_flex().id("session-notes").key_context("SessionNotes").size_full().min_h(0).overflow_hidden()
+      .when(!bare, (el) => el.rounded(10).bg(t.background).border_1().border_color(t.border))
+      .text_color(t.foreground).text_size(14)
       .on_action("session_notes_escape", (_e, cx) => {
         if (this.picker) { this.picker = false; cx.notify(); }
         else if (this.source) this.doneSource(cx);
