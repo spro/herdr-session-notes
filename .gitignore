@@ -1,0 +1,5 @@
+# Written into mod folders by the Herdr app on every start
+jsconfig.json
+gpui-kit.d.ts
+herdr.d.ts
+.DS_Store

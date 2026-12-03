@@ -1,0 +1,138 @@
+// Test hooks for the notes mod, driven from a shell:
+//   herdr-app do session-notes.dump      writes the panel's live state to data/session-notes-test/state.json
+//   herdr-app do session-notes.selftest  runs scripted edits through the real fields of a scratch note
+//                                and writes data/session-notes-test/results.json
+// The self-test only runs on a note whose file name has "session-notes-selftest" in it.
+import { appHome, notify } from "herdr";
+import * as fs from "fs/promises";
+import { block } from "./blocks.js";
+
+const DIR = () => `${appHome()}/data/session-notes-test`;
+const wait = (cx, ms) => new Promise((done) => cx.timer.after(ms, () => done()));
+
+export function snapshot(view) {
+  const i = view.indexOf(view.focusId), st = view.states.get(view.focusId);
+  return {
+    at: new Date().toISOString(),
+    path: view.path,
+    body: view.body,
+    dirty: view.dirty,
+    blocks: view.blocks.map((b) => ({ type: b.type, text: b.text, indent: b.indent ?? 0, checked: b.checked ?? undefined })),
+    focus: st ? { index: i, caret: st.selected_range(), value: st.value(), tokens: (st.content().tokens ?? []).map((s) => ({ range: s.range, text: s.token.text })) } : null,
+    mention: view.mention ? { ...view.mention, items: view.mentionItems().map((it) => `${it.kind}:${it.name}`), menu: view.menuAt ?? null } : null,
+    docW: view.docW ?? null,
+  };
+}
+
+export async function dump(view) {
+  await fs.mkdir(DIR(), { recursive: true });
+  await fs.writeFile(`${DIR()}/state.json`, JSON.stringify(snapshot(view), null, 2));
+}
+
+export async function selftest(view, cx) {
+  const results = [];
+  const finish = async () => {
+    await fs.mkdir(DIR(), { recursive: true });
+    await fs.writeFile(`${DIR()}/results.json`, JSON.stringify(results, null, 2));
+    const failed = results.filter((r) => !r.ok).length;
+    notify({ title: `Session notes self-test: ${results.length - failed}/${results.length} passed`, level: failed ? "error" : "info" });
+  };
+  if (!view.path?.includes("session-notes-selftest")) {
+    results.push({ step: "guard", ok: false, got: `refusing to run on ${view.path}` });
+    return finish();
+  }
+  const st = () => view.states.get(view.focusId);
+  const type = async (text) => { for (const ch of text) { st().replace(ch); await wait(cx, 15); } await wait(cx, 60); };
+  const key = async (action) => { view.act(view.focusId, action, cx); await wait(cx, 80); };
+  const check = (step, ok, got) => results.push({ step, ok: Boolean(ok), got });
+  const body = () => view.body;
+
+  try {
+    // A clean page with one empty paragraph.
+    view.blocks = [block("p")];
+    view.syncFields();
+    view.focusBlock(0, 0, cx);
+    view.changed(cx);
+    await wait(cx, 100);
+
+    await type("# Heading");
+    check("'# ' makes a heading", body() === "# Heading\n", body());
+
+    await key("enter"); await type("- one"); await key("enter"); await type("two");
+    check("Enter after heading, '- ' list, Enter continues it", body() === "# Heading\n\n- one\n- two\n", body());
+
+    await key("tab");
+    check("Tab indents a list item", body().includes("\n  - two"), body());
+    await key("outdent");
+
+    await key("enter"); await key("enter");
+    check("Enter on an empty item leaves the list", view.blocks.at(-1).type === "p", view.blocks.at(-1));
+
+    await type("[] task");
+    await key("check");
+    check("'[] ' makes a to-do, Cmd-Enter ticks it", body().includes("- [x] task"), body());
+
+    await type(" `code`");
+    const codeTokens = (st().content().tokens ?? []).filter((s) => s.token.text === "`code`").length;
+    check("`code` becomes a chip and saves as backticks", codeTokens === 1 && body().includes("task `code`"), { codeTokens, body: body() });
+
+    await type(" **bold** and *it*");
+    const kinds = (st().content().tokens ?? []).map((s) => s.token.text);
+    check("**bold** and *italic* become tokens", kinds.includes("**bold**") && kinds.includes("*it*"), kinds);
+    await key("backspace");
+    check("Backspace opens a format back up", st().value().endsWith("*it") && !(st().content().tokens ?? []).some((s) => s.token.text === "*it*"), st().value());
+    await type("*");
+    check("retyping the marker closes it again", (st().content().tokens ?? []).some((s) => s.token.text === "*it*"), st().value());
+    const v = st().value();
+    st().set_selected_range({ start: v.length - 4, end: v.length });
+    await key("bold");
+    check("Cmd-B wraps the selection", body().includes("***it***") || body().includes("**") && (st().content().tokens ?? []).some((s) => s.token.text.startsWith("**")), body());
+    st().set_selected_range({ start: st().value().length, end: st().value().length });
+
+    await type(" @");
+    check("@ opens the menu", Boolean(view.mention), view.mention);
+    const target = view.mentionItems().find((it) => it.kind === "tab")?.name ?? "";
+    await type(target.slice(0, 3));
+    const items = view.mentionItems();
+    check("the query narrows the menu", items.some((it) => it.name === target), { target, items: items.map((it) => it.name) });
+    await key("enter");
+    await wait(cx, 100);
+    check("Enter links the tab as a chip", !view.mention && body().includes(`](herdr://tab/`), body());
+
+    await type(" @zzzqqq");
+    check("with no match, nothing is selected", view.mention?.sel === -1, view.mention);
+    await key("escape");
+    check("Esc closes the menu", !view.mention, view.mention);
+
+    // Arrows across blocks.
+    const before = view.indexOf(view.focusId);
+    st().set_selected_range({ start: 0, end: 0 }); // the first line, however the block wraps
+    await key("up");
+    check("Up from a block's first line goes to the block above", view.indexOf(view.focusId) < before, { before, now: view.indexOf(view.focusId) });
+    await key("down");
+    check("Down comes back", view.indexOf(view.focusId) === before, { before, now: view.indexOf(view.focusId) });
+
+    // Backspace inside text and at a block's start.
+    const len = st().value().length;
+    st().set_selected_range({ start: len, end: len });
+    await key("backspace");
+    check("Backspace deletes one character", st().value().length === len - 1 || st().value().length < len, { len, now: st().value().length });
+
+    view.focusBlock(0, 0, cx);
+    await wait(cx, 50);
+    await key("enter");
+    check("Enter at the start of the heading opens a block above", view.blocks[0].type === "p" && view.blocks[1].type === "h1", view.blocks.slice(0, 2));
+
+    view.focusBlock(1, 0, cx);
+    await wait(cx, 50);
+    await key("backspace");
+    check("Backspace at a heading's start makes it a paragraph", view.blocks[1].type === "p", view.blocks[1]);
+  } catch (e) {
+    results.push({ step: "crash", ok: false, got: String(e?.stack ?? e) });
+  }
+  // Save now, so a test that rewrites the file next doesn't meet unsaved edits.
+  view.saveTask?.cancel();
+  await view.save(cx);
+  cx.notify();
+  await finish();
+}

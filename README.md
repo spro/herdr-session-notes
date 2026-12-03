@@ -1,0 +1,32 @@
+# herdr-session-notes
+
+A notes panel for the [Herdr](https://herdr.dev) app: one markdown note per space, edited in
+place like Notion, with live links to your herdr sessions.
+
+- **Live editing.** Every line is editable where it sits. `# ` makes a heading, `- ` a list,
+  `[] ` a to-do (Cmd-Enter ticks it), `> ` a quote, ```` ``` ```` a code block; `**bold**`,
+  `*italic*`, `~~strike~~` and `` `code` `` style as you type. Cmd-B / Cmd-I wrap a selection.
+- **Session chips.** `[label](herdr://tab/<id>)` links show as chips with the tab's live name,
+  its program icon and status ("working 12m", "needs you", "done", "idle"). Click to open.
+- **`@` mentions.** Type `@` to link a tab or space, or start a new agent tab (any of your
+  installed agents or `keys.json` launchers) with the rest of the line as its first message.
+- Notes are plain files in `~/notes/herdr/<repo>/`, tied to their space by front matter
+  (`herdr-space: <id>`), so agents can read and write them too.
+
+## Install
+
+```sh
+./scripts/install.sh                                   # links mods/ and layouts/ into ~/.config/herdr-app
+herdr-app do layout.switch '{"name":"session-notes"}'  # then press Notes in the tab bar
+```
+
+`layouts/session-notes.json` is Herdr's `main` layout with the notes panel added;
+`mods/session-notes-tabs` is Herdr's tab bar with a Notes button.
+
+## Develop
+
+- `scripts/dev.sh` reloads the app on every save (Herdr doesn't follow the symlinks by itself;
+  needs `entr`).
+- `mods/session-notes/tests/realtest.sh` tests it in the running app: a scripted self-test
+  (`herdr-app do session-notes.selftest`), then real keystrokes through Hammerspoon's `hs` CLI.
+  It uses a scratch space and removes it afterwards.
