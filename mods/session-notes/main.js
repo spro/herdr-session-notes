@@ -119,11 +119,10 @@ function tabLabel(t) {
 }
 
 // The status a session chip shows, with how long it has been that way when that's known:
-// "needs you 5m", "working 12m", "done 2m", "idle", or "closed".
+// "needs you 5m", "working 12m", "done 2m", "idle 15h", or "closed".
 function chipStatus(r) {
   if (!r) return "closed";
   const word = r.status ? STATUS_WORD[r.status] : "";
-  if (!["blocked", "working", "done"].includes(r.status)) return word;
   const since = (r.agent?.status === r.status && r.agent.since) || (r.status === "working" && r.tab?.working_since);
   return since ? `${word} ${ago(since)}` : word;
 }
