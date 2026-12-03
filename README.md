@@ -13,6 +13,16 @@ place like Notion, with live links to your herdr sessions.
 - Notes are plain files in `~/notes/herdr/<repo>/`, tied to their space by front matter
   (`herdr-space: <id>`), so agents can read and write them too.
 
+## Agents and the note
+
+`scripts/session-note` (linked to `~/.local/bin` by the installer) lets an agent read and update
+the note for the space its terminal is in: `show`, `mine` (the items and sections that mention
+its tab), `add --under`, `check`, `replace`, `undo`. Edits are small patches with a version
+check, and a copy of the note is saved to `~/notes/herdr/.history/` before each one.
+`session-note --rule` prints the instructions for agents; for Claude Code, run it from a
+SessionStart hook, and `session-note context` from a UserPromptSubmit hook to show an agent
+its parts of the note when they change.
+
 ## Install
 
 ```sh

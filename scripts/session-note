@@ -1,0 +1,462 @@
+#!/usr/bin/env python3
+"""session-note: read and edit the herdr session note for the space this terminal is in.
+
+The note is the markdown file in ~/notes/herdr/ whose front matter says
+`herdr-space: <id>`; the Herdr app's notes panel shows it and follows edits live.
+
+  session-note path              the note's path (exit 1 if this space has none)
+  session-note show              the whole note, with its version
+  session-note mine              the parts that mention this agent's tab: a list item and
+                                 everything indented under it, or a heading's whole section
+  session-note link              a link to this tab, to put in the note: [name](herdr://tab/<id>)
+  session-note add TEXT [--under ANCHOR] [--no-link]
+                                 append lines at the end, or at the end of the item or section
+                                 whose line contains ANCHOR; a new top-level item gets this
+                                 tab's link unless --no-link
+  session-note check TEXT        tick the to-do containing TEXT (uncheck: untick it)
+  session-note replace OLD NEW   replace OLD, which must appear exactly once
+  session-note history           saved copies from before each edit; undo restores the last
+  session-note --rule            how agents should use this (prints nothing outside herdr)
+  session-note context           for a prompt hook: this agent's parts when they changed
+
+Edits take --version V (from show or mine) and are refused if the note changed since.
+Every edit first saves a copy to ~/notes/herdr/.history/. The front matter is never changed.
+"""
+import hashlib, json, os, re, shutil, subprocess, sys, time
+
+ROOT = os.environ.get("SESSION_NOTES_DIR") or os.path.expanduser("~/notes/herdr")
+HISTORY = os.path.join(ROOT, ".history")
+STATE = os.path.expanduser("~/.local/state/session-notes")
+FRONT = re.compile(r"^---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)")
+KEEP = 50
+
+
+def die(msg, code=1):
+    print(f"session-note: {msg}", file=sys.stderr)
+    sys.exit(code)
+
+
+def run(cmd):
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
+        return r.stdout if r.returncode == 0 else None
+    except Exception:
+        return None
+
+
+def me():
+    """This terminal's space and tab, from its herdr labels."""
+    term = os.environ.get("HC_TERMINAL_ID")
+    if not term:
+        return None
+    out = run(["hc", "get", term, "--json"])
+    try:
+        labels = json.loads(out or "{}").get("labels") or {}
+    except ValueError:
+        return None
+    space, tab = labels.get("herdr.space"), labels.get("herdr.tab")
+    return {"terminal": term, "space": space, "tab": tab} if space else None
+
+
+def find_note(space):
+    for dirpath, dirs, files in os.walk(ROOT):
+        dirs[:] = [d for d in dirs if not d.startswith(".")]
+        for f in files:
+            if not f.endswith(".md"):
+                continue
+            p = os.path.join(dirpath, f)
+            try:
+                with open(p, encoding="utf-8") as fh:
+                    m = FRONT.match(fh.read(4096))
+            except OSError:
+                continue
+            if m and re.search(rf"^herdr-space:\s*{re.escape(space)}\s*$", m.group(1), re.M):
+                return p
+    return None
+
+
+def tab_info(tab):
+    out = run(["herdr-app", "ls"])
+    try:
+        for s in json.loads(out or "{}").get("spaces", []):
+            for t in s.get("tabs", []):
+                if t.get("id") == tab:
+                    return s, t
+    except ValueError:
+        pass
+    return None, None
+
+
+def read(path):
+    with open(path, encoding="utf-8") as fh:
+        return fh.read()
+
+
+def version(text):
+    return hashlib.sha1(text.encode()).hexdigest()[:10]
+
+
+def split(text):
+    m = FRONT.match(text)
+    return (m.group(0), text[m.end():]) if m else ("", text)
+
+
+def save(path, old, new_body, expected=None):
+    """Writes the note with a new body: refuses a stale version, keeps a copy first."""
+    front, _ = split(old)
+    if expected and version(old) != expected:
+        die(f"the note changed since version {expected} (now {version(old)}): read it again", 2)
+    new = front + new_body
+    if new == old:
+        print("unchanged")
+        return
+    if read(path) != old:
+        die("the note changed while editing: try again", 2)
+    hist = os.path.join(HISTORY, os.path.splitext(os.path.basename(path))[0])
+    os.makedirs(hist, exist_ok=True)
+    shutil.copyfile(path, os.path.join(hist, time.strftime("%Y%m%d-%H%M%S") + f"-{os.getpid()}.md"))
+    for stale in sorted(os.listdir(hist))[:-KEEP]:
+        os.remove(os.path.join(hist, stale))
+    tmp = path + f".tmp-{os.getpid()}"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        fh.write(new)
+    os.replace(tmp, path)
+    print(f"saved; version {version(new)}")
+
+
+# ---------- structure ----------
+
+LIST = re.compile(r"^(\s*)(?:[-*+]|\d+[.)])\s")
+HEAD = re.compile(r"^(#{1,6})\s")
+
+
+def indent(line):
+    return len(line.replace("\t", "  ")) - len(line.replace("\t", "  ").lstrip())
+
+
+def item_end(lines, i):
+    """End (exclusive) of the list item at i: its continuation and deeper lines."""
+    base = indent(lines[i])
+    j = i + 1
+    while j < len(lines):
+        l = lines[j]
+        if not l.strip():
+            # A blank line ends it unless an indented line follows.
+            if j + 1 < len(lines) and lines[j + 1].strip() and indent(lines[j + 1]) > base:
+                j += 1
+                continue
+            break
+        if indent(l) <= base and (LIST.match(l) or HEAD.match(l) or indent(l) < base + 2):
+            break
+        j += 1
+    return j
+
+
+def section_end(lines, i):
+    level = len(HEAD.match(lines[i]).group(1))
+    j = i + 1
+    while j < len(lines):
+        h = HEAD.match(lines[j])
+        if h and len(h.group(1)) <= level:
+            break
+        j += 1
+    return j
+
+
+def heading_above(lines, i):
+    for j in range(i, -1, -1):
+        if HEAD.match(lines[j]):
+            return lines[j].strip()
+    return None
+
+
+def block_end(lines, i):
+    if HEAD.match(lines[i]):
+        return section_end(lines, i)
+    if LIST.match(lines[i]):
+        return item_end(lines, i)
+    j = i + 1
+    while j < len(lines) and lines[j].strip() and not HEAD.match(lines[j]) and not LIST.match(lines[j]):
+        j += 1
+    return j
+
+
+def block_start(lines, i):
+    """The line that owns line i: the list item it continues, or i."""
+    if HEAD.match(lines[i]) or LIST.match(lines[i]):
+        return i
+    for j in range(i - 1, -1, -1):
+        if LIST.match(lines[j]) and item_end(lines, j) > i:
+            return j
+        if not lines[j].strip() or HEAD.match(lines[j]):
+            break
+    return i
+
+
+def mine(body, who):
+    """Ranges of lines that mention this tab (or terminal), widened to their item or section."""
+    lines = body.split("\n")
+    marks = [f"herdr://tab/{who['tab']}", f"herdr://terminal/{who['terminal']}"]
+    ranges = []
+    for i, l in enumerate(lines):
+        if any(m in l for m in marks if m):
+            s = block_start(lines, i)
+            ranges.append((s, block_end(lines, s)))
+    merged = []
+    for s, e in sorted(ranges):
+        if merged and s <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(e, merged[-1][1]))
+        else:
+            merged.append((s, e))
+    return lines, merged
+
+
+def anchor_line(lines, anchor):
+    hits = [i for i, l in enumerate(lines) if anchor in l]
+    if not hits:
+        die(f"no line contains {anchor!r}")
+    if len(hits) > 1:
+        die(f"{len(hits)} lines contain {anchor!r}: give more of the line")
+    return hits[0]
+
+
+# ---------- commands ----------
+
+def need_note(create=False):
+    who = me()
+    if not who:
+        die("not in a herdr terminal (no herdr.space label on $HC_TERMINAL_ID)")
+    path = find_note(who["space"])
+    if not path and create:
+        path = create_note(who)
+    if not path:
+        die("this space has no session note yet (session-note add creates one)")
+    return who, path
+
+
+def create_note(who):
+    space, _ = tab_info(who["tab"])
+    name = (space or {}).get("name") or "notes"
+    top = run(["git", "rev-parse", "--show-toplevel"])
+    repo = os.path.basename(top.strip()) if top else name
+    slug = lambda s: re.sub(r"[^a-z0-9]+", "-", s.lower()).strip("-")[:60] or "note"
+    folder = os.path.join(ROOT, slug(repo))
+    os.makedirs(folder, exist_ok=True)
+    path = os.path.join(folder, f"{slug(name)}-{time.strftime('%Y-%m-%d')}.md")
+    n = 2
+    while os.path.exists(path):
+        path = os.path.join(folder, f"{slug(name)}-{time.strftime('%Y-%m-%d')}-{n}.md")
+        n += 1
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(f"---\nherdr-space: {who['space']}\n---\n# {name}\n")
+    return path
+
+
+def link(who):
+    """A link to this tab, labelled as the tab bar shows it: an agent's live title, else its name."""
+    _, t = tab_info(who["tab"])
+    name = (t or {}).get("name") or "this tab"
+    try:
+        title = json.loads(run(["hc", "get", who["terminal"], "--json"]) or "{}").get("title") or ""
+    except ValueError:
+        title = ""
+    title = re.sub(r"^[^\w\[\(\"']+", "", title).strip()
+    if title and not title.startswith(("~", "/")) and not re.fullmatch(r"\d+", title):
+        name = title
+    return f"[{name}](herdr://tab/{who['tab']})"
+
+
+def cmd_show():
+    _, path = need_note()
+    text = read(path)
+    _, body = split(text)
+    print(f"# {path} (version {version(text)})\n")
+    print(body, end="" if body.endswith("\n") else "\n")
+
+
+def render_mine(who, path, text):
+    _, body = split(text)
+    lines, ranges = mine(body, who)
+    if not ranges:
+        return None
+    out = []
+    for s, e in ranges:
+        h = heading_above(lines, s)
+        if h and not HEAD.match(lines[s]):
+            out.append(f"(under {h})")
+        out.extend(lines[s:e])
+        out.append("")
+    return "\n".join(out).rstrip() + "\n"
+
+
+def cmd_mine():
+    who, path = need_note()
+    text = read(path)
+    part = render_mine(who, path, text)
+    print(f"# {path} (version {version(text)}): the parts that mention {link(who)}\n")
+    print(part or "Nothing in the note mentions this tab yet.")
+
+
+def cmd_add(args):
+    text, under, nolink, expected = None, None, False, None
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == "--under": under = args[i + 1]; i += 2; continue
+        if a == "--version": expected = args[i + 1]; i += 2; continue
+        if a == "--no-link": nolink = True; i += 1; continue
+        text = a if text is None else text + "\n" + a
+        i += 1
+    if not text:
+        die("add needs text")
+    who, path = need_note(create=True)
+    old = read(path)
+    _, body = split(old)
+    lines = body.rstrip("\n").split("\n") if body.strip() else []
+    new = text.rstrip("\n").split("\n")
+    if under:
+        at = anchor_line(lines, under)
+        end = block_end(lines, at)
+        while end > at + 1 and not lines[end - 1].strip():
+            end -= 1
+        if LIST.match(lines[at]):
+            pad = " " * (indent(lines[at]) + 2)
+            new = [pad + l.lstrip() if l.strip() else l for l in new]
+        lines[end:end] = new
+    else:
+        if not nolink and LIST.match(new[0]) and f"herdr://tab/{who['tab']}" not in new[0]:
+            new[0] = f"{new[0]} — {link(who)}"
+        if lines and lines[-1].strip() and not (LIST.match(lines[-1]) and LIST.match(new[0])):
+            lines.append("")
+        lines.extend(new)
+    save(path, old, "\n".join(lines) + "\n", expected)
+
+
+def cmd_check(args, tick):
+    expected = None
+    if "--version" in args:
+        k = args.index("--version"); expected = args[k + 1]; args = args[:k] + args[k + 2:]
+    if not args:
+        die("check needs text from the to-do")
+    _, path = need_note()
+    old = read(path)
+    _, body = split(old)
+    lines = body.split("\n")
+    i = anchor_line(lines, args[0])
+    m = re.match(r"^(\s*[-*+]\s+)\[([ xX])\]", lines[i])
+    if not m:
+        die("that line isn't a to-do")
+    lines[i] = m.group(1) + ("[x]" if tick else "[ ]") + lines[i][m.end():]
+    save(path, old, "\n".join(lines), expected)
+
+
+def cmd_replace(args):
+    expected = None
+    if "--version" in args:
+        k = args.index("--version"); expected = args[k + 1]; args = args[:k] + args[k + 2:]
+    if len(args) != 2:
+        die("replace needs OLD and NEW")
+    old_s, new_s = args
+    _, path = need_note()
+    old = read(path)
+    front, body = split(old)
+    n = body.count(old_s)
+    if n != 1:
+        die(f"{old_s!r} appears {n} times in the note (outside the front matter): it must appear once")
+    save(path, old, body.replace(old_s, new_s), expected)
+
+
+def cmd_history(undo=False):
+    _, path = need_note()
+    hist = os.path.join(HISTORY, os.path.splitext(os.path.basename(path))[0])
+    copies = sorted(os.listdir(hist)) if os.path.isdir(hist) else []
+    if not undo:
+        print("\n".join(os.path.join(hist, c) for c in copies) or "no saved copies yet")
+        return
+    if not copies:
+        die("no saved copy to restore")
+    last = os.path.join(hist, copies[-1])
+    old = read(path)
+    shutil.copyfile(path, os.path.join(hist, time.strftime("%Y%m%d-%H%M%S") + "-undo.md"))
+    shutil.copyfile(last, path)
+    os.remove(last)
+    print(f"restored {last} (version {version(read(path))}); the replaced text is kept as -undo")
+
+
+RULE = """This herdr space has a session note: a markdown file the person keeps beside you in the
+Herdr app's notes panel, with live links to agent tabs like yours. Use `session-note` for it:
+
+- `session-note mine`: the parts that mention your tab (items, the sub-items under them, and
+  sections whose heading links you). Read it when you start, and when it's mentioned to you.
+  `session-note show` prints the whole note.
+- When you finish something listed there, tick it: `session-note check "<text of the to-do>"`.
+- Record what the person would want to see later (a decision, a finding, a blocker, a new
+  question) under the related item: `session-note add "- <finding>" --under "<text of the item>"`.
+  New items: `session-note add "- [ ] <item>"` (your tab's link is added for you).
+- Keep edits small and about your work. Edit other parts only when asked or clearly yours.
+  Never rewrite the note; `replace OLD NEW` is for a precise fix. Edits are refused if the note
+  changed since you read it (pass --version from show/mine): read it again and retry.
+  Every edit is saved to history first, and `session-note undo` restores the last copy."""
+
+
+def cmd_rule():
+    who = me()
+    if not who:
+        return
+    path = find_note(who["space"])
+    print(RULE)
+    print(f"\nYour tab links as {link(who)}. Note: {path or 'none yet (add creates it)'}")
+
+
+def cmd_context():
+    """For a UserPromptSubmit hook: this agent's parts of the note, when they changed."""
+    who = me()
+    if not who:
+        return
+    path = find_note(who["space"])
+    if not path:
+        return
+    text = read(path)
+    part = render_mine(who, path, text)
+    key = os.path.join(STATE, f"{os.environ.get('HC_SCOPE', 'x')}-{who['terminal']}")
+    digest = version(part or "")
+    try:
+        seen = open(key).read().strip()
+    except OSError:
+        seen = None
+    if seen == digest:
+        return
+    os.makedirs(STATE, exist_ok=True)
+    with open(key, "w") as fh:
+        fh.write(digest)
+    if part:
+        print(f"Your parts of the session note ({path}, version {version(text)}) are new or changed:\n\n{part}")
+
+
+def main():
+    a = sys.argv[1:]
+    if not a or a[0] in ("-h", "--help", "help"):
+        print(__doc__.strip())
+        return
+    c, rest = a[0], a[1:]
+    if c == "--rule": return cmd_rule()
+    if c == "context": return cmd_context()
+    if c == "path":
+        _, path = need_note(); print(path); return
+    if c == "show": return cmd_show()
+    if c == "mine": return cmd_mine()
+    if c == "link":
+        who = me()
+        if not who: die("not in a herdr terminal")
+        print(link(who)); return
+    if c == "add": return cmd_add(rest)
+    if c == "check": return cmd_check(rest, True)
+    if c == "uncheck": return cmd_check(rest, False)
+    if c == "replace": return cmd_replace(rest)
+    if c == "history": return cmd_history()
+    if c == "undo": return cmd_history(undo=True)
+    die(f"unknown command {c!r} (session-note --help)")
+
+
+if __name__ == "__main__":
+    main()

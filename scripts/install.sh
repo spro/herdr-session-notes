@@ -12,4 +12,9 @@ link() {
 link mods/session-notes
 link mods/session-notes-tabs
 link layouts/session-notes.json
+# The command agents use to read and edit their space's note.
+bin="$HOME/.local/bin"; mkdir -p "$bin"
+if [ -L "$bin/session-note" ] || [ ! -e "$bin/session-note" ]; then
+  ln -sf "$repo/scripts/session-note" "$bin/session-note"; echo "linked $bin/session-note"
+else echo "skip: $bin/session-note exists and isn't a link" >&2; fi
 echo "switch to it with: herdr-app do layout.switch '{\"name\":\"session-notes\"}'"
