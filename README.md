@@ -30,13 +30,15 @@ its parts of the note when they change.
 herdr-app do layout.switch '{"name":"session-notes"}'  # then press Notes in the tab bar
 ```
 
+After a `git pull`, run `./scripts/reload.sh` so Herdr loads the new version (it doesn't
+notice changes behind the links by itself).
+
 `layouts/session-notes.json` is Herdr's 0.1.19 `main` layout with the notes panel added;
 `mods/session-notes-tabs` is Herdr's `sheet-tabs` tab bar with a Notes button.
 
 ## Develop
 
-- `scripts/dev.sh` reloads the app on every save (Herdr doesn't follow the symlinks by itself;
-  needs `entr`).
+- `scripts/dev.sh` runs `reload.sh` on every save (needs `entr`).
 - `mods/session-notes/tests/realtest.sh` tests it in the running app: a scripted self-test
   (`herdr-app do session-notes.selftest`), then real keystrokes through Hammerspoon's `hs` CLI.
   It uses a scratch space and removes it afterwards.
