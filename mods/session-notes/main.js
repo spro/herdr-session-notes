@@ -24,7 +24,8 @@ const PLACEHOLDER = { p: "Type '#' for a heading, '-' for a list, '[]' for a tod
 
 // A theme color at alpha `a` (hex pair), whether or not it already has one.
 const alpha = (c, a) => (typeof c === "string" && c.startsWith("#") ? c.slice(0, 7) + a : c);
-const BLOCK_KEYS = { enter: "enter", "shift-enter": "softbreak", backspace: "backspace", up: "up", down: "down", tab: "tab", "shift-tab": "outdent", escape: "escape", "cmd-enter": "check", "cmd-b": "bold", "cmd-i": "italic" };
+const BLOCK_KEYS = { enter: "enter", "shift-enter": "softbreak", backspace: "backspace", up: "up", down: "down", tab: "tab", "shift-tab": "outdent", escape: "escape", "cmd-enter": "check", "cmd-b": "bold", "cmd-i": "italic",
+  "shift-up": "selup", "shift-down": "seldown", "cmd-a": "selall", "cmd-c": "copy", "cmd-x": "cut", delete: "backspace" };
 // Inline marks that become tokens, highest priority first: a later kind never overlaps an earlier one.
 const MARKS = [
   ["code", CODE],
@@ -171,6 +172,8 @@ export default class Notes extends View {
     this.lastFocus = null;  // ...or had it last, for inserting links from the picker
     this.soft = null;
     this.mention = null;    // the @ menu: { id, start, query, sel }
+    this.sel = null;        // blocks selected across lines: { a, h } (anchor and head indexes)
+    this.dragFrom = null;   // the block a mouse press began in, while the button is held
     this.rowH = new Map();  // block id -> its row's height, to place the @ menu
     this.dirty = false;
     this.source = null;     // EditorState while editing the whole file as markdown
@@ -466,6 +469,7 @@ export default class Notes extends View {
 
   typed(id, cx) {
     if (this.applying) return;
+    this.sel = null;
     const i = this.indexOf(id), b = this.blocks[i], st = this.states.get(id);
     if (!b || !st) return;
     const value = this.read(st);
@@ -534,6 +538,82 @@ export default class Notes extends View {
     this.changed(cx);
   }
 
+  // ---------- selecting across blocks ----------
+
+  // Selected blocks as markdown, ready for Notion or any other editor.
+  selectedMarkdown() {
+    const [a, z] = this.selRange();
+    return serialize(this.blocks.slice(a, z + 1)).replace(/\n+$/, "");
+  }
+
+  selRange() { return [Math.min(this.sel.a, this.sel.h), Math.max(this.sel.a, this.sel.h)]; }
+
+  select(a, h, cx) {
+    h = Math.max(0, Math.min(this.blocks.length - 1, h));
+    this.sel = { a, h };
+    // Keep the keyboard in a text field inside the range so keys still arrive.
+    const [lo, hi] = this.selRange();
+    for (let k = h; k >= lo && k <= hi; k += h >= a ? -1 : 1) {
+      const b = this.blocks[k];
+      if (TEXT.has(b.type) || b.type === "raw") { this.states.get(b.id)?.focus(); break; }
+    }
+    cx.notify();
+  }
+
+  // Keys while blocks are selected, or the ones that start a selection. True when handled.
+  blockKey(i, action, st, cx) {
+    if (action === "selup" || action === "seldown") {
+      const dir = action === "selup" ? -1 : 1;
+      if (!this.sel) this.select(i, i, cx);
+      else this.select(this.sel.a, this.sel.h + dir, cx);
+      return true;
+    }
+    if (action === "selall") {
+      const r = st.selected_range(), len = st.value().length;
+      if (!this.sel && len > 0 && !(r.start === 0 && r.end === len)) { st.set_selected_range({ start: 0, end: len }); return true; }
+      this.select(0, this.blocks.length - 1, cx);
+      return true;
+    }
+    if (action === "copy" || action === "cut") {
+      if (!this.sel) {
+        const r = st.selected_range();
+        if (r.start === r.end) return true;
+        cx.write_to_clipboard(st.value().slice(r.start, r.end));
+        if (action === "cut") st.replace("");
+        return true;
+      }
+      cx.write_to_clipboard(this.selectedMarkdown());
+      if (action === "cut") this.deleteSelected(cx);
+      return true;
+    }
+    if (!this.sel) return false;
+    if (action === "backspace" || action === "enter") { if (action === "backspace") this.deleteSelected(cx); else this.clearSel(cx); return true; }
+    if (action === "up" || action === "down") {
+      const [lo, hi] = this.selRange(), at = action === "up" ? lo : hi;
+      this.clearSel(cx);
+      this.vertical(at, action === "up" ? -1 : 1, cx);
+      return true;
+    }
+    this.clearSel(cx);
+    return action === "escape";
+  }
+
+  clearSel(cx) {
+    if (!this.sel) return;
+    this.sel = null;
+    cx.notify();
+  }
+
+  deleteSelected(cx) {
+    const [lo, hi] = this.selRange();
+    this.sel = null;
+    this.blocks.splice(lo, hi - lo + 1);
+    if (!this.blocks.length) this.blocks.push(block("p"));
+    this.syncFields();
+    this.focusBlock(Math.min(lo, this.blocks.length - 1), 0, cx);
+    this.changed(cx);
+  }
+
   // Keys bound for a note block's field. Each does the field's own thing unless the
   // caret is at an edge of the block, where it works across blocks instead.
   act(id, action, cx) {
@@ -542,6 +622,7 @@ export default class Notes extends View {
     const r = st.selected_range(), len = st.value().length;
     const atStart = r.start === 0 && r.end === 0;
     if (this.mention?.id === id && this.mentionKey(action, st, cx)) return;
+    if (this.blockKey(i, action, st, cx)) return;
     switch (action) {
       case "enter":
         if (b.type === "code" || b.type === "raw") return st.replace("\n");
@@ -942,6 +1023,13 @@ export default class Notes extends View {
       }));
   }
 
+  // Dragging from one block into another selects the blocks between.
+  dragOver(e, i, cx) {
+    if (this.dragFrom == null || e.pressed_button !== "left") return;
+    if (i === this.dragFrom && !this.sel) return;
+    this.select(this.dragFrom, i, cx);
+  }
+
   // A click below the last block: type in a fresh paragraph there.
   clickEnd(cx) {
     const last = this.blocks[this.blocks.length - 1];
@@ -1115,10 +1203,13 @@ export default class Notes extends View {
         }))
       : div().flex_1().h(size * 1.5);
     const mark = this.marker(t, b, i, number);
+    const picked = this.sel && i >= this.selRange()[0] && i <= this.selRange()[1];
     let row = h_flex().id(b.id).key_context("SessionNoteBlock").w_full().items_start().rounded(5).px(4)
       .pl(4 + (b.indent ?? 0) * 24)
       // Clicks in the field place the caret there; this only keeps them from reaching the page.
-      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_mouse_down("left", (_e, cx) => { cx.stop_propagation(); this.dragFrom = i; this.clearSel(cx); })
+      .on_mouse_move((e, cx) => this.dragOver(e, i, cx))
+      .when(picked, (el) => el.bg(alpha(t.accent, "33")))
       .when(heading, (el) => el.pt(b.type === "h1" ? 14 : 10).pb(2))
       .when(b.type === "quote", (el) => el.child(div().w(3).self_stretch().rounded(2).bg(t.input).mr(10).flex_none()))
       .when(b.type === "code", (el) => el.bg(t.raised).p(10).my(4).rounded(6))
@@ -1148,7 +1239,8 @@ export default class Notes extends View {
     const menu = this.mention ? this.mentionMenu(t) : null;
     return v_flex().id("notes-doc").relative().flex_1().min_h(0).overflow_y_scrollbar().px(14).pt(12).pb(80).gap(4)
       .on_size_change((size, _cx) => { this.docW = size.width; })
-      .on_mouse_down("left", (_e, cx) => { this.mention = null; this.clickEnd(cx); })
+      .on_mouse_up("left", (_e, _cx) => { this.dragFrom = null; })
+      .on_mouse_down("left", (_e, cx) => { this.mention = null; this.clearSel(cx); this.clickEnd(cx); })
       .children(rows)
       .when(Boolean(menu), (el) => el.child(menu));
   }

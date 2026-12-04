@@ -128,6 +128,20 @@ export async function selftest(view, cx) {
     await key("backspace");
     check("Backspace at a heading's start makes it a paragraph", view.blocks[1].type === "p", view.blocks[1]);
 
+    // Selecting across blocks and copying them as markdown.
+    view.blocks = parse("# Title\n\n- one\n- two\n\nlast\n");
+    view.syncFields();
+    view.focusBlock(1, 0, cx);
+    await wait(cx, 50);
+    await key("seldown");
+    await key("seldown");
+    let copied = null;
+    const wcx = Object.create(cx); wcx.write_to_clipboard = (t) => { copied = t; };
+    view.act(view.focusId, "copy", wcx);
+    check("Shift-Down selects blocks, Cmd-C copies them as markdown", view.selRange().join() === "1,2" && copied === "- one\n- two", { sel: view.sel, copied });
+    await key("backspace");
+    check("Backspace deletes the selected blocks", !view.sel && view.blocks.length === 2, view.blocks.map((b) => b.text));
+
     // The brief a new agent gets when started from a nested to-do.
     view.blocks = parse([
       "# Checkout revamp", "", "## Payments", "",
