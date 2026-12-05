@@ -173,7 +173,11 @@ function resolve(kind, id) {
       const t = s.tabs.find((x) => x.id === id);
       if (!t) continue;
       const a = agents().filter((x) => x.tab === id).sort((x, y) => (y.status === "working") - (x.status === "working"))[0];
-      return { kind, space: s, tab: t, agent: a, title: tabLabel(t), status: t.status, sub: [s.name, s.branch].filter(Boolean).join(" · ") };
+      // Once its agent has quit, a tab nobody named would go by its shell: keep the agent's name.
+      let title = tabLabel(t);
+      if (a || t.named) rememberTitle(id, title);
+      else title = lastTitle(id) ?? title;
+      return { kind, space: s, tab: t, agent: a, title, status: t.status, sub: [s.name, s.branch].filter(Boolean).join(" · ") };
     }
     return null;
   }
@@ -187,6 +191,48 @@ function open(kind, id) {
   const r = resolve("tab", id);
   if (r) run("space.select", { id: r.space.id });
   run("tab.select", { id });
+}
+
+// The name each linked tab last showed while open, so a closed one keeps it: the link's own
+// label is only what the tab was called when it was linked.
+let titles = null;
+function lastTitle(id) {
+  if (!titles) {
+    titles = new Map();
+    try { for (const [k, v] of Object.entries(JSON.parse(localStorage.getItem("tabTitles") ?? "{}"))) titles.set(k, v); } catch {}
+  }
+  return titles.get(id) ?? null;
+}
+
+function rememberTitle(id, title) {
+  if (!title || lastTitle(id) === title) return;
+  titles.delete(id);
+  titles.set(id, title);
+  try { localStorage.setItem("tabTitles", JSON.stringify(Object.fromEntries([...titles].slice(-500)))); } catch {}
+}
+
+// How to start a closed tab's agent again where it left off: { argv, folder, space }, or null.
+// The tab's finished terminal (hc keeps its herdr.tab label) ends with the agent's own resume
+// command; failing that, a Claude transcript that the SessionStart hook told it was that tab.
+async function findSession(tab) {
+  const json = (r) => { try { return JSON.parse(r?.stdout ?? ""); } catch { return null; } };
+  const terms = json(await exec("hc", ["ls", "--all"]).catch(() => null))?.terminals ?? [];
+  const mine = (await Promise.all(terms.filter((x) => x.state === "finished").map(async (x) => json(await exec("hc", ["get", x.address]).catch(() => null)))))
+    .filter((t) => t?.labels?.["herdr.tab"] === tab)
+    .sort((a, b) => (b.finished_ms ?? 0) - (a.finished_ms ?? 0));
+  for (const t of mine) {
+    const out = (await exec("hc", ["read", t.address]).catch(() => null))?.stdout ?? "";
+    const hits = [...out.matchAll(/\b(claude --resume|codex resume) ([0-9a-f]{8}-[0-9a-f-]{27})\b/g)];
+    const last = hits[hits.length - 1];
+    if (last) return { argv: [...last[1].split(" "), last[2]], folder: t.cwd, space: t.labels["herdr.space"] };
+  }
+  const re = `Your tab links as \\[[^]]*\\]\\(herdr://tab/${tab}\\)`;
+  const files = ((await exec("grep", ["-rlE", "--include=*.jsonl", re, `${home()}/.claude/projects`]).catch(() => null))?.stdout ?? "").split("\n").filter(Boolean);
+  const dated = await Promise.all(files.map(async (f) => ({ f, ms: (await fs.stat(f).catch(() => null))?.mtimeMs ?? 0 })));
+  const f = dated.sort((a, b) => b.ms - a.ms)[0]?.f;
+  if (!f) return null;
+  const cwd = /"cwd":"((?:[^"\\]|\\.)*)"/.exec((await exec("grep", ["-m1", "-o", '"cwd":"[^"]*"', f]).catch(() => null))?.stdout ?? "")?.[1];
+  return { argv: ["claude", "--resume", f.split("/").pop().replace(/\.jsonl$/, "")], folder: cwd ?? null, space: null };
 }
 
 export default class Notes extends View {
@@ -761,7 +807,7 @@ export default class Notes extends View {
       }
       const m = /\(herdr:\/\/(tab|space|terminal)\/([^)\s]+)\)$/.exec(s.token.text);
       const r = m ? resolve(m[1], m[2]) : null;
-      const label = `${r?.title || s.token.label || ""} ${chipStatus(r)}`;
+      const label = `${r?.title || (m?.[1] === "tab" && lastTitle(m[2])) || s.token.label || ""} ${chipStatus(r)}`;
       const chipW = Math.min(width, 40 + [...label].reduce((sum, ch) => sum + charWidth(ch, size, false), 0));
       const span = Math.max(1, s.range.end - s.range.start);
       for (let k = s.range.start; k < s.range.end && k < v.length; k++) w[k] = chipW / span;
@@ -963,6 +1009,44 @@ export default class Notes extends View {
     });
   }
 
+  // A closed tab's chip, clicked: starts its agent again on the session it had, in a new tab
+  // under the name it last showed, and points the note's links to it at the new tab.
+  resumeTab(id, cx) {
+    this.resuming ??= new Set();
+    if (this.resuming.has(id)) return;
+    this.resuming.add(id);
+    cx.spawn(async (cx) => {
+      try {
+        const found = await findSession(id).catch(() => null);
+        if (!found) return notify({ title: "Nothing to resume", body: "No agent session was found for that closed tab.", level: "warning" });
+        const said = this.blocks.map((b) => [...b.text.matchAll(LINK)].find((lm) => lm[3] === "tab" && lm[4] === id)?.[1]).find(Boolean);
+        const name = (lastTitle(id) ?? said ?? "resumed").replace(/[\[\]\n]/g, "");
+        const space = spaces().some((s) => s.id === found.space) ? found.space : this.spaceId;
+        const args = { name, space, argv: found.argv, focus: false };
+        if (found.folder) args.folder = found.folder;
+        const r = await exec("herdr-app", ["do", "tab.new", JSON.stringify(args)]).catch((e) => ({ code: 1, stderr: String(e) }));
+        let made = null;
+        try { made = JSON.parse(r.stdout ?? ""); } catch {}
+        if (!made?.tab) return notify({ title: "Couldn't resume the tab", body: (r.stderr || r.stdout || "").trim().slice(0, 200), level: "error" });
+        rememberTitle(made.tab, name);
+        const old = new RegExp(`\\[[^\\]\\n]*\\]\\(herdr://tab/${id}\\)`, "g");
+        for (const b of this.blocks) {
+          if (!b.text.includes(`(herdr://tab/${id})`)) continue;
+          b.text = b.text.replace(old, `[${name}](herdr://tab/${made.tab})`);
+          const st = this.states.get(b.id);
+          if (st) this.fill(st, b.text);
+        }
+        this.changed(cx);
+        run("space.select", { id: space });
+        run("tab.select", { id: made.tab });
+        if (made.terminal) run("pane.focus", { terminal: made.terminal });
+      } finally {
+        this.resuming.delete(id);
+        cx.notify();
+      }
+    });
+  }
+
   // The first message for an agent started from a line: the line, then where it sits in the
   // note (headings above, the items it's nested in, the items under it, sessions linked there),
   // so the agent knows what it's for. Empty when the line says nothing and has no context.
@@ -995,7 +1079,7 @@ export default class Notes extends View {
     const related = [];
     for (const md of scope) for (const lm of md.matchAll(LINK)) {
       const r = resolve(lm[3], lm[4]);
-      const name = r?.title || lm[1];
+      const name = r?.title || (lm[3] === "tab" && lastTitle(lm[4])) || lm[1];
       const entry = `${name} (${r ? chipStatus(r) || "open" : "closed"})`;
       if (name && !related.includes(entry)) related.push(entry);
     }
@@ -1192,7 +1276,7 @@ export default class Notes extends View {
       .px(6).gap(5).items_center().rounded(5).cursor_pointer()
       .bg(alpha(tint, blocked ? "33" : "1a")).border(1).border_color(ctx.selected ? t.accent : alpha(tint, blocked ? "99" : "55"))
       .child(div().flex_none().child(r?.agent?.program?.icon ? this.programIcon(t, r.agent.program, 13) : this.statusIcon(t, r?.status ?? null, 6)))
-      .child(div().min_w(0).flex_shrink(1).truncate().text_color(r ? t.foreground : t.dim).when(!r, (el) => el.line_through()).child(r?.title || ctx.token.label || "link"))
+      .child(div().min_w(0).flex_shrink(1).truncate().text_color(r ? t.foreground : t.dim).when(!r, (el) => el.line_through()).child(r?.title || (m?.[1] === "tab" && lastTitle(m[2])) || ctx.token.label || "link"))
       .when(Boolean(status), (el) => el.child(h_flex().flex_none().gap(4).items_center()
         .when(Boolean(r?.agent?.program?.icon) && Boolean(r?.status), (el) => el.child(this.statusIcon(t, r.status, 6)))
         .child(div().text_size(Math.max(11, size - 2)).text_color(blocked ? t.blocked : t.dim).when(blocked, (el) => el.font_weight(600))
@@ -1236,8 +1320,10 @@ export default class Notes extends View {
         .when(heading, (el) => el.font_semibold())
         .font_family(mono ? settings().font_family : TEXT_FONT)
         .token((ctx) => this.chip(t, ctx, size, color))
-        .on_token_click((e) => {
+        .on_token_click((e, cx) => {
           const m = /\(herdr:\/\/(tab|space|terminal)\/([^)\s]+)\)$/.exec(e.token.text);
+          // A closed tab starts its agent again, resuming its session.
+          if (m?.[1] === "tab" && !resolve("tab", m[2])) return this.resumeTab(m[2], cx);
           if (m) open(m[1], m[2]);
         }))
       : div().flex_1().h(size * 1.5);
