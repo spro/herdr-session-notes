@@ -369,13 +369,13 @@ export default class Notes extends View {
     cx.spawn(async (cx) => {
       await exec("mkdir", ["-p", ROOT()]).catch(() => null);
       while (this.spaceId === spaceId && !this.path) {
-        this.watch = watchFolder(ROOT());
-        if ((await this.watch.then(() => true, () => false)) === false) return;
-        if (this.spaceId !== spaceId || this.path) return;
+        // Watch first, then look: a note written while we look still wakes the watch.
+        const watch = this.watch = watchFolder(ROOT());
         await this.scan();
+        if (this.spaceId !== spaceId || this.path) return watch.cancel();
         const path = this.index.get(spaceId);
-        if (path) { await this.load(path); this.follow(cx); }
-        cx.notify();
+        if (path) { watch.cancel(); await this.load(path); this.follow(cx); cx.notify(); return; }
+        if ((await watch.then(() => true, () => false)) === false) return;
       }
     });
   }
