@@ -100,7 +100,7 @@ export async function selftest(view, cx) {
     check("Enter links the tab as a chip", !view.mention && body().includes(`](herdr://tab/`), body());
 
     await type(" @zzzqqq");
-    check("with no match, nothing is selected", view.mention?.sel === -1, view.mention);
+    check("with no match, New tab is chosen for Enter", view.mention?.sel === 0 && view.mentionItems()[0]?.kind === "new", view.mention);
     await key("escape");
     check("Esc closes the menu", !view.mention, view.mention);
 
@@ -127,6 +127,21 @@ export async function selftest(view, cx) {
     await wait(cx, 50);
     await key("backspace");
     check("Backspace at a heading's start makes it a paragraph", view.blocks[1].type === "p", view.blocks[1]);
+
+    // The @ menu on the last line of a long note opens upward, inside the view.
+    view.blocks = parse(Array.from({ length: 80 }, (_, k) => `line ${k}`).join("\n\n"));
+    view.syncFields();
+    view.focusBlock(view.blocks.length - 1, null, cx);
+    view.scroll.scroll_to_item(view.blocks.length - 1);
+    await wait(cx, 150);
+    await type(" @");
+    await wait(cx, 150);
+    cx.notify();
+    await wait(cx, 100);
+    const y = view.scroll.offset().y, viewH = view.scroll.viewport_size().height, at = view.menuAt;
+    check("@ on the last line opens the menu above it, inside the view",
+      at && at.top < at.lineTop && at.top >= y && at.top + at.height <= y + viewH, { y, viewH, at });
+    await key("escape");
 
     // Selecting across blocks and copying them as markdown.
     view.blocks = parse("# Title\n\n- one\n- two\n\nlast\n");

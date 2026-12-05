@@ -3,7 +3,7 @@
 // matter `herdr-space: <id>` ties one to its space. Links look like
 // [label](herdr://tab/<id>) and draw live status.
 import { View, div, svg, image } from "gpui-kit";
-import { h_flex, v_flex, EditorState, Editor, TextView, TextareaState, Textarea } from "gpui-base";
+import { h_flex, v_flex, EditorState, Editor, TextView, TextareaState, Textarea, ScrollHandle } from "gpui-base";
 import {
   spaces, agents, panes, focused, theme, settings, run, exec, home, appHome, checking, knownAgents, notify,
   readTextFile, writeTextFile, watchFolder, window, nextCommand, props,
@@ -175,6 +175,7 @@ export default class Notes extends View {
     this.sel = null;        // blocks selected across lines: { a, h } (anchor and head indexes)
     this.dragFrom = null;   // the block a mouse press began in, while the button is held
     this.rowH = new Map();  // block id -> its row's height, to place the @ menu
+    this.scroll = ScrollHandle.new(); // the note's scroll area, so the @ menu can open upward near the bottom
     this.dirty = false;
     this.source = null;     // EditorState while editing the whole file as markdown
     this.conflict = null;   // the file's text when it changed under an unsaved edit
@@ -803,8 +804,8 @@ export default class Notes extends View {
     if (m && m.id === b.id) {
       const query = value.slice(m.start + 1, caret);
       if (caret <= m.start || value[m.start] !== "@" || query.includes("\n") || query.length > 40 || query.trim().split(/\s+/).length > 4) this.mention = null;
-      // With no matches, "New tab" waits for Down or a click, so Enter never starts one by accident.
-      else if (query !== m.query) { m.query = query; m.sel = this.mentionItems()[0]?.kind === "new" ? -1 : 0; }
+      // The top item is always chosen, so Enter takes it: "New tab" too when nothing else matches.
+      else if (query !== m.query) { m.query = query; m.sel = 0; }
       return;
     }
     if (b.type === "code" || b.type === "raw") return;
@@ -841,7 +842,6 @@ export default class Notes extends View {
       try { last = localStorage.getItem("lastAgent"); } catch {}
       choices.sort((a, b) => (b.argv.join(" ") === last) - (a.argv.join(" ") === last));
       this.agentChoices = choices.length ? choices : [{ label: "Claude Code", argv: ["claude"], program: null }];
-      if (this.mention) { this.mention.sel = this.mentionItems()[0]?.kind === "new" ? -1 : this.mention.sel; }
       cx.notify();
     });
   }
@@ -993,16 +993,23 @@ export default class Notes extends View {
     const headPad = b.type === "h1" ? 14 : heading ? 10 : 0;
     const rowH = this.rowH.get(b.id) ?? (SIZE[b.type] ?? 14) * 1.5;
     const lineH = Math.max(14, (rowH - headPad - (heading ? 2 : 0)) / lines.length);
-    let top = 12 + headPad + (li + 1) * lineH + 4;
-    for (let k = 0; k < i; k++) top += (this.rowH.get(this.blocks[k].id) ?? 22) + 4;
+    let lineTop = 12 + headPad + li * lineH;
+    for (let k = 0; k < i; k++) lineTop += (this.rowH.get(this.blocks[k].id) ?? 22) + 4;
+    // Below the line, unless that runs past the bottom of the view and there's more room above.
+    const menuH = 10 + 22 + (items.length ? items.length * 29 : 30);
+    let top = lineTop + lineH + 4;
+    try {
+      const y = this.scroll.offset().y, viewH = this.scroll.viewport_size().height;
+      if (viewH > 0 && top + menuH > y + viewH - 8 && lineTop - y > y + viewH - (lineTop + lineH)) top = Math.max(y + 4, lineTop - menuH - 4);
+    } catch {}
     const gutter = 14 + 4 + (b.indent ?? 0) * 24 + (["ul", "ol", "todo"].includes(b.type) ? 24 : 0) + (b.type === "quote" ? 13 : 0);
     const menuW = 340;
     const left = Math.max(8, Math.min(gutter + x, (this.docW ?? 400) - menuW - 8));
-    this.menuAt = { top, left };
+    this.menuAt = { top, left, height: menuH, lineTop };
     return v_flex().id("mention-menu").absolute().top(top).left(left).w(menuW).p(4).gap(1)
       .bg(t.popover ?? t.surface).border(1).border_color(t.border).rounded(8).shadow_md()
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-      .child(div().px(8).pt(2).pb(4).text_size(11).text_color(t.dim).child(m.query ? (m.sel < 0 ? `No match for "${m.query}" · ↓ to start one on this line` : `Sessions matching "${m.query}"`) : "Link a session"))
+      .child(div().px(8).pt(2).pb(4).text_size(11).text_color(t.dim).child(m.query ? (items[0]?.kind === "new" ? `No match for "${m.query}" · Enter starts a new tab` : `Sessions matching "${m.query}"`) : "Link a session"))
       .when(!items.length, (el) => el.child(div().px(8).py(6).text_size(12).text_color(t.dim).child("No tabs or spaces")))
       .children(items.map((it, k) => {
         const on = k === m.sel;
@@ -1238,7 +1245,9 @@ export default class Notes extends View {
     });
     const menu = this.mention ? this.mentionMenu(t) : null;
     return v_flex().id("notes-doc").relative().flex_1().min_h(0).overflow_y_scrollbar().px(14).pt(12).pb(80).gap(4)
+      .track_scroll(this.scroll)
       .on_size_change((size, _cx) => { this.docW = size.width; })
+      .on_scroll_wheel((_e, cx) => { if (this.mention) cx.notify(); })
       .on_mouse_up("left", (_e, _cx) => { this.dragFrom = null; })
       .on_mouse_down("left", (_e, cx) => { this.mention = null; this.clearSel(cx); this.clickEnd(cx); })
       .children(rows)

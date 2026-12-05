@@ -59,7 +59,7 @@ key '{}, "down"'; key '{"cmd"}, "right"'; key '{}, "return"'; key '{}, "return"'
 expect "Return on an empty item leaves the list" "d['blocks'][d['focus']['index']]['type']" "p"
 typ "[] todo"; key '{"cmd"}, "return"'; expect "Cmd-Return ticks a to-do" "d['blocks'][d['focus']['index']]['checked']" "True"
 key '{"shift"}, "return"'; typ "more"; expect "Shift-Return keeps a line in the block" "d['focus']['value']" "$(printf 'todo\nmore')"
-key '{}, "return"'; key '{}, "return"'; typ "x @zzzq"; expect "@ opens the menu" "d['mention'] and d['mention']['sel']" "-1"
+key '{}, "return"'; key '{}, "return"'; typ "x @zzzq"; expect "@ opens the menu with the top item chosen" "d['mention'] and d['mention']['sel']" "0"
 key '{}, "escape"'; key '{}, "delete"'; key '{}, "delete"'; expect "Esc closes it; Backspace deletes" "(d['mention'], d['focus']['value'])" "(None, 'x @zz')"
 key '{}, "return"'; typ "**bold** and _it_"
 expect "**bold** and _it_ typed for real become tokens" "sorted(t['text'] for t in d['focus']['tokens'])" "['**bold**', '_it_']"
@@ -67,7 +67,7 @@ key '{"shift"}, "left"'; key '{"shift"}, "left"'; key '{"cmd"}, "i"'
 expect "Cmd-I on an italic word removes the italic" "d['blocks'][d['focus']['index']]['text']" "**bold** and it"
 key '{"shift"}, "left"'; key '{"shift"}, "left"'; key '{"cmd"}, "b"'
 expect "Cmd-B wraps the selection" "d['blocks'][d['focus']['index']]['text']" "**bold** and **it**"
-key '{}, "return"'; typ "reply with just pong @scratch agent"; key '{}, "down"'; key '{}, "return"'; sleep 8
+key '{}, "return"'; typ "reply with just pong @scratch agent"; key '{}, "return"'; sleep 8
 linked=$(field "__import__('re').findall(r'herdr://tab/(\\w+)', d['body'])[-1:]")
 shown=$(herdr-app status | json '["tab"]')
 if [ "$linked" = "['$shown']" ]; then echo "PASS @ New tab links the tab and switches to it"; else echo "FAIL @ New tab: linked $linked, shown $shown"; fails=$((fails + 1)); fi
