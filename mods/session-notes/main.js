@@ -38,17 +38,18 @@ const MARKS = [
   ["strike", /~~(?!\s)([^~\n]+?)(?<!\s)~~/g],
   ["italic", /(?<![*\w])\*(?![\s*])([^*\n]+?)(?<!\s)\*(?![*\w])/g],
   ["italic", /(?<![_\w])_(?![\s_])([^_\n]+?)(?<!\s)_(?![_\w])/g],
+  ["tag", /(?<![\w#&/])(#[A-Za-z][\w-]*)/g],
 ];
 
-// Links, code and bold/italic/strike spans in a block's text, in order. A bare address
-// ending at `caret` is still being typed and stays text.
+// Links, code, bold/italic/strike and #tag spans in a block's text, in order. A bare address or
+// tag ending at `caret` is still being typed and stays text.
 function spans(md, caret = -1) {
   const out = [...md.matchAll(LINK)].map((m) => Object.assign(m, { kind: "link", label: m[1] }));
   const free = (m) => !out.some((o) => m.index < o.index + o[0].length && o.index < m.index + m[0].length);
-  const typing = (m) => m[1] == null && caret >= m.index + m[0].length && !/\s/.test(md.slice(m.index + m[0].length, caret));
-  for (const m of md.matchAll(WEB)) if (free(m) && !typing(m)) out.push(Object.assign(m, { kind: "url", label: m[1] ?? m[3] }));
+  const typing = (m) => caret >= m.index + m[0].length && !/\s/.test(md.slice(m.index + m[0].length, caret));
+  for (const m of md.matchAll(WEB)) if (free(m) && !(m[1] == null && typing(m))) out.push(Object.assign(m, { kind: "url", label: m[1] ?? m[3] }));
   for (const [kind, re] of MARKS) {
-    for (const m of md.matchAll(re)) if (free(m)) out.push(Object.assign(m, { kind, label: m[1] }));
+    for (const m of md.matchAll(re)) if (free(m) && !(kind === "tag" && typing(m))) out.push(Object.assign(m, { kind, label: m[1] }));
   }
   return out.sort((a, b) => a.index - b.index);
 }
@@ -60,6 +61,7 @@ function markOf(text) {
   if (text.startsWith("`")) return "code";
   if (text.startsWith("**") || text.startsWith("__")) return "bold";
   if (text.startsWith("~~")) return "strike";
+  if (text.startsWith("#")) return "tag";
   return "italic";
 }
 
@@ -648,7 +650,13 @@ export default class Notes extends View {
       if (this.mention && this.mention.id !== b.id) this.mention = null;
       cx.notify();
     });
-    st.on("blur", (_e, cx) => { if (this.focusId === b.id) this.focusId = null; cx.notify(); });
+    st.on("blur", (_e, cx) => {
+      if (this.focusId === b.id) this.focusId = null;
+      // A tag or address typed at the end of the line becomes a chip once you leave it.
+      const v = this.read(st);
+      if (spans(v).length !== (st.content().tokens?.length ?? 0)) this.fill(st, v);
+      cx.notify();
+    });
     this.states.set(b.id, st);
     return st;
   }
@@ -985,9 +993,10 @@ export default class Notes extends View {
         for (let k = s.range.start; k < s.range.end && k < v.length; k++) w[k] = cw / span;
         continue;
       }
-      if (kind === "code") {
+      if (kind === "code" || kind === "tag") {
         const span = Math.max(1, s.range.end - s.range.start);
-        const codeW = 12 + [...(s.token.label ?? "")].length * 12.5 * 0.6;
+        const codeW = kind === "tag" ? 12 + [...(s.token.label ?? "")].reduce((sum, ch) => sum + charWidth(ch, size - 1.5, false), 0)
+          : 12 + [...(s.token.label ?? "")].length * 12.5 * 0.6;
         for (let k = s.range.start; k < s.range.end && k < v.length; k++) w[k] = codeW / span;
         continue;
       }
@@ -1550,6 +1559,12 @@ export default class Notes extends View {
         .max_w(Math.max(60, ctx.available_width - 2)).min_w(0).overflow_hidden()
         .when(ctx.selected, (el) => el.bg(t.selection ?? t.hover))
         .child(div().min_w(0).truncate().font_family(TEXT_FONT).underline().child(ctx.token.label ?? ""));
+    }
+    if (kind === "tag") {
+      return div().h(Math.max(16, ctx.line_height - 3)).px(5).flex().items_center().rounded(5)
+        .bg(alpha(t.accent, "1a")).border(1).border_color(ctx.selected ? t.accent : alpha(t.accent, "40"))
+        .font_family(TEXT_FONT).text_size(size - 1.5).text_color(t.accent)
+        .child(ctx.token.label ?? ctx.token.text);
     }
     if (kind === "code") {
       return div().h(Math.max(16, ctx.line_height - 3)).px(5).flex().items_center().rounded(4)
