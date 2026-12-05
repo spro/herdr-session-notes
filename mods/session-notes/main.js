@@ -81,6 +81,39 @@ const slug = (s) => String(s ?? "").toLowerCase().replace(/[^a-z0-9]+/g, "-").re
 const today = () => new Date().toISOString().slice(0, 10);
 const tidyHome = (p) => (p && p.startsWith(home()) ? "~" + p.slice(home().length) : p ?? "");
 
+// When each launcher was last used, by its argv joined with spaces: picks from the @ menu, and
+// terminals hc started (live or finished) whose command runs it, however they were started.
+// A terminal counts for the most specific launcher it matches (claude --model opus, not claude).
+async function recentAgentUse(choices) {
+  const used = new Map();
+  try {
+    for (const [k, ms] of Object.entries(JSON.parse(localStorage.getItem("agentUses") ?? "{}"))) used.set(k, ms);
+  } catch {}
+  const ls = await exec("hc", ["ls", "--all"]);
+  const terms = JSON.parse(ls.stdout ?? "{}").terminals ?? [];
+  const shells = new Set(["fish", "zsh", "bash", "sh", "nu", "pwsh"]);
+  await Promise.all(terms.filter((x) => !shells.has(x.agent)).map(async (x) => {
+    const r = await exec("hc", ["get", x.address]).catch(() => null);
+    let t = null;
+    try { t = JSON.parse(r?.stdout ?? ""); } catch {}
+    if (!t?.argv || !t.created_ms) return;
+    const runs = (argv) => t.argv.some((_, k) => argv.every((a, j) => t.argv[k + j] === a || (j === 0 && t.argv[k]?.endsWith(`/${a}`))));
+    const best = choices.filter((c) => runs(c.argv)).sort((a, b) => b.argv.length - a.argv.length)[0];
+    if (!best) return;
+    const key = best.argv.join(" ");
+    used.set(key, Math.max(used.get(key) ?? 0, t.created_ms));
+  }));
+  return used;
+}
+
+function rememberAgentUse(argv) {
+  try {
+    const uses = JSON.parse(localStorage.getItem("agentUses") ?? "{}");
+    uses[argv.join(" ")] = Date.now();
+    localStorage.setItem("agentUses", JSON.stringify(uses));
+  } catch {}
+}
+
 function ago(ms) {
   const m = Math.floor((Date.now() - ms) / 60000);
   if (m < 1) return "<1m";
@@ -817,7 +850,7 @@ export default class Notes extends View {
   }
 
   // What "New tab" can start: your keys.json launchers (tab.new with an argv, e.g. claude
-  // --model opus) first, then the other installed agents; the last one picked goes on top.
+  // --model opus) and the other installed agents, the most recently used first.
   loadAgents(cx) {
     this.agentChoices = [];
     cx.spawn(async (cx) => {
@@ -838,9 +871,8 @@ export default class Notes extends View {
       }
       const same = (a, b) => a.join(" ") === b.join(" ");
       for (const a of known) if (!choices.some((c) => same(c.argv, a.run))) choices.push({ label: a.name, argv: a.run, program: a });
-      let last = null;
-      try { last = localStorage.getItem("lastAgent"); } catch {}
-      choices.sort((a, b) => (b.argv.join(" ") === last) - (a.argv.join(" ") === last));
+      const used = await recentAgentUse(choices).catch(() => new Map());
+      choices.sort((a, b) => (used.get(b.argv.join(" ")) ?? 0) - (used.get(a.argv.join(" ")) ?? 0));
       this.agentChoices = choices.length ? choices : [{ label: "Claude Code", argv: ["claude"], program: null }];
       cx.notify();
     });
@@ -909,7 +941,7 @@ export default class Notes extends View {
     const line = this.read(st);
     const ask = plainText(line.slice(0, m.start) + " " + line.slice(end)).trim();
     const task = this.brief(this.indexOf(b.id), ask);
-    try { localStorage.setItem("lastAgent", agent.argv.join(" ")); } catch {}
+    rememberAgentUse(agent.argv);
     this.agentChoices = null; // re-read next time, with this one on top
     cx.spawn(async (cx) => {
       const args = { name: item.name, space: this.spaceId, argv: agent.argv, focus: false };
