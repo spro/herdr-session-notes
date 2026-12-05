@@ -1735,7 +1735,6 @@ export default class Notes extends View {
         cx.notify();
       })
       .on_mouse_down("right", () => this.spaceMenu(s))
-      .child(this.heatBar(t, Math.max(0, ...s.tabs.map((x) => x.changed_at ?? 0))))
       .child(h_flex().w(15).flex_none().items_center().justify_center().child(div().size(9).rounded(3).bg(color)))
       .child(div().flex_initial().min_w(0).truncate().font_semibold().text_color(s.active ? t.foreground : t.muted).child(s.name))
       .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(s.branch ?? ""))
@@ -1778,7 +1777,7 @@ export default class Notes extends View {
     if (age >= HEAT_MS) return div().absolute();
     const heat = 1 - Math.log(age / 60000) / Math.log(HEAT_MS / 60000);
     const color = heat > 0.5 ? mix(t.ansi3, t.ansi1, (heat - 0.5) * 2) : mix(t.dim, t.ansi3, heat * 2);
-    return div().absolute().left(1).top(7).bottom(7).w(3).rounded(2).bg(color).opacity(0.4 + 0.6 * heat);
+    return div().absolute().left(14).top(7).bottom(7).w(3).rounded(2).bg(color).opacity(0.4 + 0.6 * heat);
   }
 
   // Herdr's own right-click menu for a space (rename, color, close…), from the sheet-side mod.
