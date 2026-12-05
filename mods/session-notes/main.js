@@ -16,9 +16,10 @@ const ROOT = () => `${home()}/notes/herdr`;
 const FRONT = /^---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/;
 const CODE = /`([^`\n]+)`/g;
 const LINK = /\[([^\]\n]*)\]\((herdr:\/\/(tab|space|terminal)\/([^)\s]+))\)/g;
-// A web link, [label](https://…), or a bare https://… address (not its trailing punctuation).
-const WEB = /\[([^\]\n]*)\]\((https?:\/\/[^)\s]+)\)|(?<![\w<])(https?:\/\/[^\s<>()\]]*[^\s<>()\].,;:!?'"])/g;
-const urlOf = (text) => /\((https?:\/\/[^)\s]+)\)$/.exec(text)?.[1] ?? (/^https?:\/\//.test(text) ? text : null);
+// A web or file link, [label](https://…) or [label](file:///…), or a bare https:// or file:// address
+// (not its trailing punctuation). A click opens it with the Mac's default app for it.
+const WEB = /\[([^\]\n]*)\]\(((?:https?|file):\/\/[^)\s]+)\)|(?<![\w<])((?:https?|file):\/\/[^\s<>()\]]*[^\s<>()\].,;:!?'"])/g;
+const urlOf = (text) => /\(((?:https?|file):\/\/[^)\s]+)\)$/.exec(text)?.[1] ?? (/^(?:https?|file):\/\//.test(text) ? text : null);
 const STATUS_WORD = { blocked: "needs you", working: "working", done: "done", idle: "idle" };
 // Note text uses the system font: herdr's bundled UI font has no bold or italic faces.
 const TEXT_FONT = ".SystemUIFont";

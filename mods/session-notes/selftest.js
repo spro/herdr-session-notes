@@ -164,9 +164,10 @@ export async function selftest(view, cx) {
     await wait(cx, 50);
     await type("see https://herdr.dev/docs");
     check("a bare address being typed stays text", !(st().content().tokens ?? []).length, st().content().tokens);
-    await type(" and [the site](https://herdr.dev) ");
+    await type(" and [the site](https://herdr.dev) and file:///tmp/a.txt and [b](file:///tmp/b.txt) ");
     const urls = (st().content().tokens ?? []).map((s) => s.token.text);
     check("web links become link tokens", urls.includes("https://herdr.dev/docs") && urls.includes("[the site](https://herdr.dev)"), urls);
+    check("file links become link tokens", urls.includes("file:///tmp/a.txt") && urls.includes("[b](file:///tmp/b.txt)"), urls);
 
     // The file changing while you type (an agent's edit) merges into yours.
     view.blocks = parse("# Merge\n\n- [ ] item\n- other\n");

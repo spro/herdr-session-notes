@@ -9,7 +9,8 @@ place like Notion, with live links to your herdr sessions.
 - **Session chips.** `[label](herdr://tab/<id>)` links show as chips with the tab's live name,
   its program icon and status ("working 12m", "needs you", "done", "idle"). Click to open.
   The header counts the linked sessions that need you; click it to go to the next one.
-- **Web links.** `[label](https://…)` and bare `https://…` addresses show as links and open on click.
+- **Web and file links.** `[label](https://…)`, `[label](file:///…)` and bare `https://…` or
+  `file:///…` addresses show as links. A click opens them in the Mac's default app.
 - **`@` mentions.** Type `@` to link a tab or space, or start a new agent tab (any of your
   installed agents or `keys.json` launchers) with the rest of the line as its first message.
 - **Follow-ups.** Cmd-Shift-Enter sends a line to the agent linked on it, or on the item it's
