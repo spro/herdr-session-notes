@@ -1,0 +1,103 @@
+// Markdown <-> blocks round trips and the three-way merge, outside the app: node --test tests/
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { parse, serialize, shortcut, block, blockKey, merge3 } from "../blocks.js";
+
+const round = (md) => serialize(parse(md));
+const shape = (md) => parse(md).map((b) => [b.type, b.indent, b.text, ...(b.type === "todo" ? [b.checked] : [])]);
+
+test("a normalized note comes back unchanged", () => {
+  const md = [
+    "# Title", "", "Some *text* with a [chip](herdr://tab/tb1) and `code`.", "",
+    "## Todo", "", "- [ ] open", "- [x] done", "  - sub item", "    - deeper", "- plain", "1. one", "2. two", "",
+    "> a quote", "> two lines", "", "```js", "const x = 1;", "", "  indented", "```", "", "---", "", "| a | b |", "|---|---|", "| 1 | 2 |", "",
+  ].join("\n");
+  assert.equal(round(md), md);
+  assert.equal(round(round(md)), md);
+});
+
+test("blocks parse to the right types, levels and text", () => {
+  assert.deepEqual(shape("# H\n- a\n  - b\n\t- c\n- [X] d\n3) e\n"), [
+    ["h1", 0, "H"], ["ul", 0, "a"], ["ul", 1, "b"], ["ul", 1, "c"], ["todo", 0, "d", true], ["ol", 0, "e"],
+  ]);
+  assert.deepEqual(shape("#### four\n###### six"), [["h3", 0, "four"], ["h3", 0, "six"]]);
+  assert.deepEqual(shape("* star\n+ plus"), [["ul", 0, "star"], ["ul", 0, "plus"]]);
+});
+
+test("lines continuing an item and a paragraph stay in it", () => {
+  assert.deepEqual(shape("- item\n  more of it\n- next"), [["ul", 0, "item\nmore of it"], ["ul", 0, "next"]]);
+  assert.equal(round("- item\n  more of it\n"), "- item\n  more of it\n");
+  assert.deepEqual(shape("one\ntwo\n# head"), [["p", 0, "one\ntwo"], ["h1", 0, "head"]]);
+});
+
+test("spacing and markers are normalized, nothing more", () => {
+  assert.equal(round("#  Title  ##\n\n\n\npara\n* a\n* b\n"), "# Title\n\npara\n\n- a\n- b\n");
+  assert.equal(round("1. a\n1. b\n1. c\n"), "1. a\n2. b\n3. c\n");
+  assert.equal(round("~~~\nx\n~~~\n"), "```\nx\n```\n");
+  assert.equal(round("***\n"), "---\n");
+});
+
+test("empty paragraphs live only in the editor", () => {
+  assert.equal(serialize([block("p", "a"), block("p", ""), block("p", "  "), block("p", "b")]), "a\n\nb\n");
+  assert.equal(serialize([]), "");
+});
+
+test("an unclosed code fence takes the rest of the note", () => {
+  assert.deepEqual(shape("```\nnever closed\n# not a heading"), [["code", 0, "never closed\n# not a heading"]]);
+});
+
+test("markdown shortcuts", () => {
+  const p = block("p");
+  assert.deepEqual(shortcut(p, "# hi"), { type: "h1", text: "hi" });
+  assert.deepEqual(shortcut(p, "[] x"), { type: "todo", text: "x" });
+  assert.deepEqual(shortcut(p, "- [ ] x"), { type: "todo", text: "x" });
+  assert.deepEqual(shortcut(p, "1. x"), { type: "ol", text: "x" });
+  assert.deepEqual(shortcut(p, "---"), { type: "hr", text: "" });
+  assert.equal(shortcut(p, "#hi"), null);
+  assert.equal(shortcut(block("code"), "# hi"), null);
+});
+
+// ---------- merge ----------
+
+const m3 = (base, mine, theirs) => merge3(base, mine, theirs);
+
+test("merge: changes on different lines both land", () => {
+  assert.deepEqual(m3(["a", "b", "c"], ["A", "b", "c"], ["a", "b", "C"]).items, ["A", "b", "C"]);
+  assert.deepEqual(m3(["a", "b"], ["a", "x", "b"], ["a", "b", "y"]).items, ["a", "x", "b", "y"]);
+  assert.deepEqual(m3(["a", "b", "c"], ["a", "c"], ["a", "b", "c", "d"]).items, ["a", "c", "d"]);
+});
+
+test("merge: one side unchanged takes the other", () => {
+  assert.deepEqual(m3(["a", "b"], ["a", "b"], ["z"]).items, ["z"]);
+  assert.deepEqual(m3(["a", "b"], ["z"], ["a", "b"]).items, ["z"]);
+  assert.deepEqual(m3([], [], ["new"]).items, ["new"]);
+});
+
+test("merge: the same change on both sides lands once", () => {
+  const r = m3(["a"], ["a", "x"], ["a", "x"]);
+  assert.deepEqual(r.items, ["a", "x"]);
+  assert.equal(r.conflicts, 0);
+});
+
+test("merge: an edited item and an agent's sub-item under it keep both", () => {
+  const r = m3(["- [ ] item", "- next"], ["- [ ] item, edited", "- next"], ["- [ ] item", "  - finding", "- next"]);
+  assert.deepEqual(r.items, ["- [ ] item, edited", "  - finding", "- next"]);
+  assert.equal(r.conflicts, 1);
+});
+
+test("merge: an item ticked by the agent while you edited it keeps your text and the tick", () => {
+  const r = m3(["- [ ] a"], ["- [ ] a!"], ["- [x] a"]);
+  assert.deepEqual(r.items, ["- [ ] a!", "- [x] a"]);
+});
+
+test("merge keeps mine's own objects so open fields survive", () => {
+  const base = parse("# T\n- a\n- b\n"), mine = parse("# T\n- a\n- b\n"), theirs = parse("# T\n- a\n- b\n- c\n");
+  mine[1].text = "a typed";
+  mine.splice(2, 0, block("p", ""));
+  const { items } = merge3(base, mine, theirs, blockKey);
+  assert.equal(items[0], mine[0]);
+  assert.equal(items[1], mine[1]);
+  assert.equal(items[2], mine[2]);
+  assert.deepEqual(items.map((b) => b.text), ["T", "a typed", "", "b", "c"]);
+  assert.equal(serialize(items), "# T\n\n- a typed\n- b\n- c\n");
+});

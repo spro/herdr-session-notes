@@ -111,3 +111,54 @@ export function shortcut(b, value) {
   }
   return null;
 }
+
+// What a block says, for telling blocks apart in a merge: two blocks with the same key are the same line.
+export const blockKey = (b) => `${b.type}|${b.indent ?? 0}|${b.checked ? 1 : 0}|${b.lang ?? ""}|${b.text}`;
+
+// For each item of `a`, the index of the same item in `b` along their longest common
+// subsequence, or -1.
+function matchUp(a, b) {
+  const n = a.length, m = b.length;
+  const len = Array.from({ length: n + 1 }, () => new Int32Array(m + 1));
+  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) {
+    len[i][j] = a[i] === b[j] ? len[i + 1][j + 1] + 1 : Math.max(len[i + 1][j], len[i][j + 1]);
+  }
+  const at = new Array(n).fill(-1);
+  for (let i = 0, j = 0; i < n && j < m;) {
+    if (a[i] === b[j]) at[i++] = j++;
+    else if (len[i + 1][j] >= len[i][j + 1]) i++;
+    else j++;
+  }
+  return at;
+}
+
+// Three-way merge of lists: what changed in `mine` since `base` and what changed in `theirs`
+// since `base`, together. Where both changed the same stretch, mine is kept and the items
+// theirs added there follow it, so nothing either side wrote is lost. Items come from
+// `mine` wherever it has them (so its blocks keep their identity), from `theirs` otherwise.
+export function merge3(base, mine, theirs, key = (x) => x) {
+  const kb = base.map(key), km = mine.map(key), kt = theirs.map(key);
+  const toM = matchUp(kb, km), toT = matchUp(kb, kt);
+  const out = [];
+  let conflicts = 0;
+  const same = (ks, from, to, bf, bt) => to - from === bt - bf && ks.slice(from, to).every((k, n) => k === kb[bf + n]);
+  let i = 0, im = 0, it = 0;
+  for (;;) {
+    let j = i;
+    while (j < kb.length && (toM[j] < 0 || toT[j] < 0)) j++;
+    const em = j < kb.length ? toM[j] : km.length, et = j < kb.length ? toT[j] : kt.length;
+    const ours = mine.slice(im, em), theirsPart = theirs.slice(it, et);
+    if (same(kt, it, et, i, j)) out.push(...ours);
+    else if (same(km, im, em, i, j)) out.push(...theirsPart);
+    else if (em - im === et - it && km.slice(im, em).every((k, n) => k === kt[it + n])) out.push(...ours);
+    else {
+      conflicts++;
+      const have = new Set([...km.slice(im, em), ...kb.slice(i, j)]);
+      out.push(...ours, ...theirsPart.filter((x, n) => !have.has(kt[it + n])));
+    }
+    if (j >= kb.length) break;
+    out.push(mine[em]);
+    i = j + 1; im = em + 1; it = et + 1;
+  }
+  return { items: out, conflicts };
+}

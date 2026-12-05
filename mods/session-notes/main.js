@@ -10,12 +10,15 @@ import {
 } from "herdr";
 import * as fs from "fs/promises";
 import { dump, selftest } from "./selftest.js";
-import { parse, serialize, shortcut, block, LIST, TEXT } from "./blocks.js";
+import { parse, serialize, shortcut, block, blockKey, merge3, LIST, TEXT } from "./blocks.js";
 
 const ROOT = () => `${home()}/notes/herdr`;
 const FRONT = /^---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/;
 const CODE = /`([^`\n]+)`/g;
 const LINK = /\[([^\]\n]*)\]\((herdr:\/\/(tab|space|terminal)\/([^)\s]+))\)/g;
+// A web link, [label](https://…), or a bare https://… address (not its trailing punctuation).
+const WEB = /\[([^\]\n]*)\]\((https?:\/\/[^)\s]+)\)|(?<![\w<])(https?:\/\/[^\s<>()\]]*[^\s<>()\].,;:!?'"])/g;
+const urlOf = (text) => /\((https?:\/\/[^)\s]+)\)$/.exec(text)?.[1] ?? (/^https?:\/\//.test(text) ? text : null);
 const STATUS_WORD = { blocked: "needs you", working: "working", done: "done", idle: "idle" };
 // Note text uses the system font: herdr's bundled UI font has no bold or italic faces.
 const TEXT_FONT = ".SystemUIFont";
@@ -24,7 +27,7 @@ const PLACEHOLDER = { p: "Type '#' for a heading, '-' for a list, '[]' for a tod
 
 // A theme color at alpha `a` (hex pair), whether or not it already has one.
 const alpha = (c, a) => (typeof c === "string" && c.startsWith("#") ? c.slice(0, 7) + a : c);
-const BLOCK_KEYS = { enter: "enter", "shift-enter": "softbreak", backspace: "backspace", up: "up", down: "down", tab: "tab", "shift-tab": "outdent", escape: "escape", "cmd-enter": "check", "cmd-b": "bold", "cmd-i": "italic",
+const BLOCK_KEYS = { enter: "enter", "shift-enter": "softbreak", backspace: "backspace", up: "up", down: "down", tab: "tab", "shift-tab": "outdent", escape: "escape", "cmd-enter": "check", "cmd-shift-enter": "send", "cmd-b": "bold", "cmd-i": "italic",
   "shift-up": "selup", "shift-down": "seldown", "cmd-a": "selall", "cmd-c": "copy", "cmd-x": "cut", delete: "backspace" };
 // Inline marks that become tokens, highest priority first: a later kind never overlaps an earlier one.
 const MARKS = [
@@ -36,10 +39,13 @@ const MARKS = [
   ["italic", /(?<![_\w])_(?![\s_])([^_\n]+?)(?<!\s)_(?![_\w])/g],
 ];
 
-// Links, code and bold/italic/strike spans in a block's text, in order.
-function spans(md) {
+// Links, code and bold/italic/strike spans in a block's text, in order. A bare address
+// ending at `caret` is still being typed and stays text.
+function spans(md, caret = -1) {
   const out = [...md.matchAll(LINK)].map((m) => Object.assign(m, { kind: "link", label: m[1] }));
   const free = (m) => !out.some((o) => m.index < o.index + o[0].length && o.index < m.index + m[0].length);
+  const typing = (m) => m[1] == null && caret >= m.index + m[0].length && !/\s/.test(md.slice(m.index + m[0].length, caret));
+  for (const m of md.matchAll(WEB)) if (free(m) && !typing(m)) out.push(Object.assign(m, { kind: "url", label: m[1] ?? m[3] }));
   for (const [kind, re] of MARKS) {
     for (const m of md.matchAll(re)) if (free(m)) out.push(Object.assign(m, { kind, label: m[1] }));
   }
@@ -48,7 +54,8 @@ function spans(md) {
 
 // Which kind of token a token's text is.
 function markOf(text) {
-  if (text.startsWith("[")) return "link";
+  if (text.startsWith("[")) return /\]\(herdr:/.test(text) ? "link" : "url";
+  if (text.startsWith("http")) return "url";
   if (text.startsWith("`")) return "code";
   if (text.startsWith("**") || text.startsWith("__")) return "bold";
   if (text.startsWith("~~")) return "strike";
@@ -59,6 +66,7 @@ function markOf(text) {
 function plainText(md) {
   return md
     .replace(LINK, (_m, label) => label)
+    .replace(WEB, (m, label) => label ?? m)
     .replace(/`([^`\n]+)`/g, "$1")
     .replace(/(\*\*|__|~~)(?!\s)([^\n]+?)(?<!\s)\1/g, "$2")
     .replace(/(?<![*\w])\*(?![\s*])([^*\n]+?)(?<!\s)\*(?![*\w])/g, "$1")
@@ -343,7 +351,10 @@ export default class Notes extends View {
           continue;
         }
         if (text === this.disk) continue;
-        if (this.dirty) { this.conflict = text; cx.notify(); continue; }
+        if (this.dirty) {
+          if (this.source) { this.conflict = text; cx.notify(); } else this.mergeIn(text, cx);
+          continue;
+        }
         this.setText(text);
         this.source?.set_value(this.body);
         cx.notify();
@@ -376,9 +387,24 @@ export default class Notes extends View {
       this.disk = text;
       this.dirty = false;
     } catch {
-      this.conflict = (await readTextFile(this.path).catch(() => null)) ?? "";
+      const now = (await readTextFile(this.path).catch(() => null)) ?? "";
+      if (this.source) this.conflict = now;
+      else return this.mergeIn(now, cx);
     }
     cx.notify();
+  }
+
+  // The file changed under unsaved edits (an agent wrote to it while you typed): its changes
+  // join yours block by block, the blocks you're in keep their fields, and the result saves.
+  // Only Source mode, where the text is one field, still asks which to keep.
+  mergeIn(text, cx) {
+    const theirs = splitFront(text);
+    const { items } = merge3(parse(splitFront(this.disk ?? "").body), this.blocks, parse(theirs.body), blockKey);
+    this.disk = text;
+    this.front = theirs.front;
+    this.blocks = items.length ? items : [block("p")];
+    this.sel = null;
+    this.changed(cx);
   }
 
   scheduleSave(cx) {
@@ -483,7 +509,7 @@ export default class Notes extends View {
   // Sets a field's text; herdr links and `inline code` in it become tokens.
   fill(st, md, caret = null) {
     this.applying = true;
-    const tokens = spans(md).map((m) => ({
+    const tokens = spans(md, caret ?? -1).map((m) => ({
       range: { start: m.index, end: m.index + m[0].length },
       token: { id: `${m.kind}/${m.index}/${m[0].length}`, text: m[0], label: m.label },
     }));
@@ -587,7 +613,7 @@ export default class Notes extends View {
     }
     b.text = value;
     // A herdr link or `code` typed or pasted as text turns into a chip.
-    const found = spans(value).length;
+    const found = spans(value, st.selected_range().start).length;
     if (found && found !== (st.content().tokens?.length ?? 0)) this.fill(st, value, st.selected_range().start);
     this.changed(cx);
   }
@@ -726,6 +752,8 @@ export default class Notes extends View {
         const same = (st.content().tokens ?? []).find((s) => s.range.start === a && s.range.end === z && markOf(s.token.text) === action);
         return st.replace(same ? same.token.label ?? "" : `${mark}${full.slice(a, z)}${mark}`);
       }
+      case "send":
+        return this.sendLine(i, cx);
       case "softbreak":
         this.soft = id;
         return st.replace("\n");
@@ -793,7 +821,7 @@ export default class Notes extends View {
     // A link chip is as wide as its label and status, spread over its characters.
     for (const s of st.content().tokens ?? []) {
       const kind = markOf(s.token.text);
-      if (kind === "bold" || kind === "italic" || kind === "strike") {
+      if (kind === "bold" || kind === "italic" || kind === "strike" || kind === "url") {
         const span = Math.max(1, s.range.end - s.range.start);
         const tw = [...(s.token.label ?? "")].reduce((sum, ch) => sum + charWidth(ch, size, mono), 0) * (kind === "bold" ? 1.06 : 1);
         for (let k = s.range.start; k < s.range.end && k < v.length; k++) w[k] = tw / span;
@@ -1047,6 +1075,39 @@ export default class Notes extends View {
     });
   }
 
+  // Cmd-Shift-Enter: sends a line to the agent its tab link points at, on the line itself or
+  // on the nearest item it's nested under, so a follow-up can go to the session already on it.
+  sendLine(i, cx) {
+    const b = this.blocks[i], st = b && this.states.get(b.id);
+    if (!st) return;
+    const text = this.read(st);
+    const agentOn = (k) => {
+      for (const lm of this.blocks[k].text.matchAll(LINK)) {
+        const r = lm[3] === "tab" ? resolve("tab", lm[4]) : lm[3] === "terminal" ? resolve("terminal", lm[4]) : null;
+        if (r?.agent?.address) return { r, md: lm[0] };
+      }
+      return null;
+    };
+    let from = i, hit = agentOn(i);
+    for (let k = i - 1, indent = b.indent ?? 0; !hit && k >= 0 && indent > 0 && LIST.has(this.blocks[k].type); k--) {
+      if ((this.blocks[k].indent ?? 0) < indent) { indent = this.blocks[k].indent ?? 0; hit = agentOn(k); from = k; }
+    }
+    if (!hit) {
+      notify({ title: "No session to send to", body: "Link a tab on this line, or on the item it's under, with @.", level: "warning" });
+      return cx.notify();
+    }
+    const ask = plainText(from === i ? text.replace(hit.md, " ") : text).trim();
+    if (!ask) return;
+    const msg = from === i ? ask : `${ask}\n\n(From my session note, under "${plainText(this.blocks[from].text.replace(hit.md, " ")).trim()}".)`;
+    const name = hit.r.title || "the session";
+    cx.spawn(async (cx) => {
+      const r = await exec("hc", ["send", hit.r.agent.address, msg]).catch((e) => ({ code: 1, stderr: String(e) }));
+      if (r.code === 0) notify({ title: `Sent to ${name}`, body: ask.slice(0, 120), level: "success" });
+      else notify({ title: `Couldn't send to ${name}`, body: (r.stderr || r.stdout || "").trim().slice(0, 200), level: "error" });
+      cx.notify();
+    });
+  }
+
   // The first message for an agent started from a line: the line, then where it sits in the
   // note (headings above, the items it's nested in, the items under it, sessions linked there),
   // so the agent knows what it's for. Empty when the line says nothing and has no context.
@@ -1235,6 +1296,30 @@ export default class Notes extends View {
     cx.notify();
   }
 
+  // Sessions linked in the note that need you, and the blocks they're on.
+  waiting() {
+    const who = new Set(), at = [];
+    this.blocks.forEach((b, i) => {
+      for (const lm of b.text.matchAll(LINK)) {
+        if (resolve(lm[3], lm[4])?.status !== "blocked") continue;
+        who.add(lm[2]);
+        if (at[at.length - 1] !== i) at.push(i);
+      }
+    });
+    return { count: who.size, at };
+  }
+
+  // The next line (after the one you're on, round to the top) with a session that needs you.
+  nextWaiting(cx) {
+    const { at } = this.waiting();
+    if (!at.length) return;
+    const here = this.indexOf(this.focusId ?? this.lastFocus);
+    const i = at.find((k) => k > here) ?? at[0];
+    this.picker = false;
+    this.scroll.scroll_to_item(i);
+    this.focusBlock(i, null, cx);
+  }
+
   // ---------- drawing ----------
 
   statusIcon(t, status, size = 8) {
@@ -1258,6 +1343,11 @@ export default class Notes extends View {
         .when(kind === "strike", (el) => el.line_through().text_color(t.muted))
         .child(div().font_family(TEXT_FONT).when(kind === "bold", (el) => el.font_weight(700)).when(kind === "italic", (el) => el.italic())
           .child(ctx.token.label ?? ""));
+    }
+    if (kind === "url") {
+      return div().h(ctx.line_height).flex().items_center().cursor_pointer().text_size(size).text_color(t.accent)
+        .when(ctx.selected, (el) => el.bg(t.selection ?? t.hover))
+        .child(div().font_family(TEXT_FONT).underline().child(ctx.token.label ?? ""));
     }
     if (kind === "code") {
       return div().h(Math.max(16, ctx.line_height - 3)).px(5).flex().items_center().rounded(4)
@@ -1324,7 +1414,9 @@ export default class Notes extends View {
           const m = /\(herdr:\/\/(tab|space|terminal)\/([^)\s]+)\)$/.exec(e.token.text);
           // A closed tab starts its agent again, resuming its session.
           if (m?.[1] === "tab" && !resolve("tab", m[2])) return this.resumeTab(m[2], cx);
-          if (m) open(m[1], m[2]);
+          if (m) return open(m[1], m[2]);
+          const url = urlOf(e.token.text);
+          if (url) cx.open_url(url);
         }))
       : div().flex_1().h(size * 1.5);
     const mark = this.marker(t, b, i, number);
@@ -1431,6 +1523,7 @@ export default class Notes extends View {
     if ((space?.id ?? null) !== this.spaceId) this.switchTo(space, cx);
     const name = this.path ? this.path.split("/").pop().replace(/\.md$/i, "") : "Notes";
     const state = this.conflict != null ? "" : this.dirty ? "Saving…" : "";
+    const waiting = this.path ? this.waiting() : { count: 0, at: [] };
 
     // Bare (the 0.1.19 layout's panel, like Files and Changes there): no frame of its own, a
     // single 32px header line with the folder beside the name.
@@ -1445,6 +1538,13 @@ export default class Notes extends View {
         .child(div().w_full().font_semibold().truncate().child(name))
         .when(Boolean(folder), (el) => el.child(div().w_full().text_size(10.5).text_color(t.dim).truncate().child(folder)))))
       .when(Boolean(state), (el) => el.child(div().text_size(11).text_color(t.dim).child(state)))
+      .when(waiting.count > 0 && !this.source, (el) => el.child(div().id("notes-waiting").h(22).px(7).flex_none().flex().gap(5).items_center().rounded(11)
+        .cursor_pointer().bg(alpha(t.blocked, "26")).text_size(11.5).font_weight(600).text_color(t.blocked)
+        .hover((x) => x.bg(alpha(t.blocked, "40")))
+        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+        .on_click((_e, cx) => { cx.stop_propagation(); this.nextWaiting(cx); })
+        .child(div().size(6).rounded(3).bg(t.blocked))
+        .child(`${waiting.count} need${waiting.count === 1 ? "s" : ""} you`)))
       .when(Boolean(this.path), (el) => el
         .child(this.button(t, "notes-link", this.picker ? "Cancel" : "+ Session", (cx) => { this.picker = !this.picker; cx.notify(); }))
         .child(this.source

@@ -3,7 +3,7 @@
 //   herdr-app do session-notes.selftest  runs scripted edits through the real fields of a scratch note
 //                                and writes data/session-notes-test/results.json
 // The self-test only runs on a note whose file name has "session-notes-selftest" in it.
-import { appHome, notify } from "herdr";
+import { appHome, notify, readTextFile, writeTextFile } from "herdr";
 import * as fs from "fs/promises";
 import { block, parse } from "./blocks.js";
 
@@ -157,6 +157,37 @@ export async function selftest(view, cx) {
     await key("backspace");
     check("Backspace deletes the selected blocks", !view.sel && view.blocks.length === 2, view.blocks.map((b) => b.text));
 
+    // Web links: a bare address becomes a link once you type past it, a [label](url) at once.
+    view.blocks = [block("p")];
+    view.syncFields();
+    view.focusBlock(0, 0, cx);
+    await wait(cx, 50);
+    await type("see https://herdr.dev/docs");
+    check("a bare address being typed stays text", !(st().content().tokens ?? []).length, st().content().tokens);
+    await type(" and [the site](https://herdr.dev) ");
+    const urls = (st().content().tokens ?? []).map((s) => s.token.text);
+    check("web links become link tokens", urls.includes("https://herdr.dev/docs") && urls.includes("[the site](https://herdr.dev)"), urls);
+
+    // The file changing while you type (an agent's edit) merges into yours.
+    view.blocks = parse("# Merge\n\n- [ ] item\n- other\n");
+    view.syncFields();
+    view.changed(cx);
+    view.saveTask?.cancel();
+    await view.save(cx);
+    const item = view.blocks[1];
+    view.focusBlock(1, null, cx);
+    await wait(cx, 50);
+    await type(" edited");
+    const disk = view.disk;
+    await writeTextFile(view.path, disk.replace("- [ ] item\n", "- [ ] item\n  - an agent's finding\n").replace("- other\n", "- other\n- [ ] agent's new item\n"), disk);
+    await wait(cx, 2000);
+    check("an agent's edit while you type merges with yours", !view.conflict
+      && view.body === "# Merge\n\n- [ ] item edited\n  - an agent's finding\n- other\n- [ ] agent's new item\n", { conflict: view.conflict, body: view.body });
+    check("the block you're typing in keeps its field and caret", view.blocks[1] === item && view.focusId === item.id
+      && st().selected_range().start === st().value().length, { focus: view.focusId, item: item.id });
+    const onDisk = await readTextFile(view.path);
+    check("the merged note is saved", onDisk.endsWith(view.body), onDisk);
+
     // The brief a new agent gets when started from a nested to-do.
     view.blocks = parse([
       "# Checkout revamp", "", "## Payments", "",
@@ -174,7 +205,7 @@ export async function selftest(view, cx) {
       && brief.includes("Part of: Support Apple Pay") && brief.includes("- happens only on Safari")
       && !brief.includes("refunds"), brief);
   } catch (e) {
-    results.push({ step: "crash", ok: false, got: String(e?.stack ?? e) });
+    results.push({ step: "crash", ok: false, got: `${e}\n${e?.stack ?? ""}` });
   }
   // Save now, so a test that rewrites the file next doesn't meet unsaved edits.
   view.saveTask?.cancel();
