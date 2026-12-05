@@ -1082,25 +1082,31 @@ export default class Notes extends View {
     });
   }
 
+  // With nothing typed, a new tab comes first, so Enter starts one; then this space's tabs. A
+  // query puts matching tabs and spaces first. Only the most recent agents show, until "More".
   mentionItems() {
     const q = (this.mention?.query ?? "").trim().toLowerCase();
     const has = (s) => !q || String(s ?? "").toLowerCase().includes(q);
     const starts = (s) => q && String(s ?? "").toLowerCase().startsWith(q);
     const items = [];
     for (const s of spaces()) {
+      const here = s.id === this.spaceId;
       for (const t of s.tabs) {
         const name = tabLabel(t);
         if (!has(name) && !has(t.name) && !has(s.name)) continue;
         const a = agents().find((x) => x.tab === t.id);
-        items.push({ kind: "tab", id: t.id, name, sub: s.name, status: t.status, program: a?.program, rank: starts(name) ? 0 : has(name) ? 1 : 2 });
+        items.push({ kind: "tab", id: t.id, name, sub: s.name, status: t.status, program: a?.program, rank: q ? (starts(name) ? 0 : has(name) ? 1 : 2) : here ? 0 : 1 });
       }
-      if (has(s.name)) items.push({ kind: "space", id: s.id, name: s.name, sub: s.branch ? `space · ${s.branch}` : "space", status: s.status, rank: starts(s.name) ? 0 : 1 });
+      if (q && has(s.name)) items.push({ kind: "space", id: s.id, name: s.name, sub: s.branch ? `space · ${s.branch}` : "space", status: s.status, rank: starts(s.name) ? 0 : 1 });
     }
     items.sort((a, b) => a.rank - b.rank);
-    const out = items.slice(0, 5);
-    // With no name typed, the new tab goes unnamed and shows its agent's own title for its work.
-    for (const agent of this.agentChoices ?? []) out.push({ kind: "new", name: q ? this.mention.query.trim() : "", agent });
-    return out;
+    const found = items.slice(0, q ? 5 : 4);
+    // With no name typed, the new tab goes unnamed and Haiku names it from the line.
+    const choices = this.agentChoices ?? [];
+    const shown = this.mention?.allAgents ? choices : choices.slice(0, 2);
+    const fresh = shown.map((agent) => ({ kind: "new", name: q ? this.mention.query.trim() : "", agent }));
+    if (shown.length < choices.length) fresh.push({ kind: "more", name: `More agents (${choices.length - shown.length})` });
+    return q && found.length ? [...found, ...fresh] : [...fresh, ...found];
   }
 
   // Up/Down choose, Enter or Tab picks, Esc closes. True when the menu took the key.
@@ -1136,6 +1142,11 @@ export default class Notes extends View {
       st.replace_with_token({ id: `${md}/${Date.now()}`, text: md, label });
       st.replace(" ");
     };
+    if (item.kind === "more") {
+      this.mention = { ...m, allAgents: true };
+      st.focus();
+      return cx.notify();
+    }
     if (item.kind !== "new") {
       put(`[${item.name}](herdr://${item.kind}/${item.id})`, item.name);
       return cx.notify();
@@ -1350,11 +1361,12 @@ export default class Notes extends View {
     return v_flex().id("mention-menu").absolute().top(top).left(left).w(menuW).p(4).gap(1)
       .bg(t.popover ?? t.surface).border(1).border_color(t.border).rounded(8).shadow_md()
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-      .child(div().px(8).pt(2).pb(4).text_size(11).text_color(t.dim).child(m.query ? (items[0]?.kind === "new" ? `No match for "${m.query}" · Enter starts a new tab` : `Sessions matching "${m.query}"`) : "Link a session, or start a new one"))
+      .child(div().px(8).pt(2).pb(4).text_size(11).text_color(t.dim).child(m.query ? (items[0]?.kind === "new" ? `No match for "${m.query}" · Enter starts a new tab` : `Sessions matching "${m.query}"`) : "Start a new session, or link one"))
       .when(!items.length, (el) => el.child(div().px(8).py(6).text_size(12).text_color(t.dim).child("No tabs or spaces")))
       .children(items.map((it, k) => {
         const on = k === m.sel;
-        const icon = it.kind === "new"
+        const icon = it.kind === "more" ? div().w(14).flex_none().text_color(t.dim).child("…")
+          : it.kind === "new"
           ? (it.agent?.program?.icon ? this.programIcon(t, it.agent.program, 14) : div().w(14).flex_none().text_color(t.accent).child("+"))
           : it.program ? this.programIcon(t, it.program, 14) : div().w(14).flex_none().flex().justify_center().child(this.statusIcon(t, it.status, 7));
         return h_flex().id(`mention-${k}`).h(28).px(8).gap(8).items_center().rounded(5).cursor_pointer()
@@ -1363,9 +1375,10 @@ export default class Notes extends View {
           .on_mouse_down("left", (_e, cx) => { cx.stop_propagation(); this.pickMention(it, cx); })
           .child(icon)
           .child(div().flex_1().min_w(0).truncate().text_size(13).text_color(t.foreground)
-            .child(it.kind === "new" ? (it.name ? `New tab "${it.name}"` : "New tab, named by its agent") : it.name))
+            .when(it.kind === "more", (el) => el.text_color(t.dim))
+            .child(it.kind === "new" ? (it.name ? `New tab "${it.name}"` : "New tab") : it.name))
           .when(it.kind === "new", (el) => el.child(div().flex_none().max_w(150).truncate().text_size(11).text_color(t.dim).child(it.agent?.label ?? "")))
-          .when(it.kind !== "new", (el) => el
+          .when(it.kind === "tab" || it.kind === "space", (el) => el
             .child(div().flex_none().max_w(110).truncate().text_size(11).text_color(t.dim).child(it.sub ?? ""))
             .child(this.statusIcon(t, it.status, 7)));
       }));

@@ -94,7 +94,13 @@ export async function selftest(view, cx) {
     await type(" @");
     check("@ opens the menu", Boolean(view.mention), view.mention);
     await wait(cx, 300); // the agents to start load in the background
-    check("with no name typed, the menu offers an unnamed New tab", view.mentionItems().some((it) => it.kind === "new" && !it.name), view.mentionItems());
+    check("with no name typed, an unnamed New tab is on top for Enter", view.mention?.sel === 0 && view.mentionItems()[0]?.kind === "new" && !view.mentionItems()[0].name, view.mentionItems());
+    check("the menu stays short: two agents and four tabs at most", view.mentionItems().filter((it) => it.kind === "new").length <= 2 && view.mentionItems().filter((it) => it.kind === "tab" || it.kind === "space").length <= 4, view.mentionItems().map((it) => `${it.kind}:${it.name}`));
+    const more = view.mentionItems().find((it) => it.kind === "more");
+    if (more) {
+      view.pickMention(more, cx);
+      check("More agents shows every agent, menu still open", view.mention && view.mentionItems().filter((it) => it.kind === "new").length === view.agentChoices.length, view.mentionItems().map((it) => `${it.kind}:${it.name}`));
+    }
     const target = view.mentionItems().find((it) => it.kind === "tab")?.name ?? "";
     await type(target.slice(0, 3));
     const items = view.mentionItems();

@@ -16,7 +16,8 @@ also replaces Herdr's Spaces and Agents lists with one list of every space and i
   installed agents or `keys.json` launchers) with the rest of the line as its first message.
   `@name` names the tab; pick New tab straight after `@` and Haiku gives it a short lowercase
   name from the line (through `claude -p`, about two seconds after it starts), in the tab and
-  the note.
+  the note. With nothing typed, Enter starts a new tab with your most recent agent; the menu
+  shows two agents and this space's tabs first, with the rest under More agents or a search.
 - **Follow-ups.** Cmd-Shift-Enter sends a line to the agent linked on it, or on the item it's
   nested under, so you can ask the session already on a task without leaving the note.
 - **Agents edit alongside you.** When the file changes while you type, both sets of changes are
