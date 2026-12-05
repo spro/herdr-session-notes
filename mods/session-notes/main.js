@@ -110,14 +110,16 @@ function noteLabel(n) {
 }
 const tidyHome = (p) => (p && p.startsWith(home()) ? "~" + p.slice(home().length) : p ?? "");
 
-// When each launcher was last used, by its argv joined with spaces: picks from the @ menu, and
-// terminals hc started (live or finished) whose command runs it, however they were started.
-// A terminal counts for the most specific launcher it matches (claude --model opus, not claude).
+// When each launcher was last picked from the @ menu, by its argv joined with spaces.
+function pickedAgentUse() {
+  try { return new Map(Object.entries(JSON.parse(localStorage.getItem("agentUses") ?? "{}"))); } catch { return new Map(); }
+}
+
+// Adds terminals hc started (live or finished) whose command runs a launcher, however they were
+// started. Slow: one hc call per terminal. A terminal counts for the most specific launcher it
+// matches (claude --model opus, not claude).
 async function recentAgentUse(choices) {
-  const used = new Map();
-  try {
-    for (const [k, ms] of Object.entries(JSON.parse(localStorage.getItem("agentUses") ?? "{}"))) used.set(k, ms);
-  } catch {}
+  const used = pickedAgentUse();
   const ls = await exec("hc", ["ls", "--all"]);
   const terms = JSON.parse(ls.stdout ?? "{}").terminals ?? [];
   const shells = new Set(["fish", "zsh", "bash", "sh", "nu", "pwsh"]);
@@ -338,6 +340,8 @@ export default class Notes extends View {
         if (c === "selftest") await selftest(this, cx);
       }
     });
+    // Load the @ menu's agents now, so the first @ doesn't wait on them.
+    if (!checking()) this.loadAgents(cx);
     // Working times on session chips; nothing else here needs a clock.
     cx.timer.every(30000, (cx) => { if (window()?.visible !== false) cx.notify(); });
   }
@@ -1063,9 +1067,12 @@ export default class Notes extends View {
   }
 
   // What "New tab" can start: your keys.json launchers (tab.new with an argv, e.g. claude
-  // --model opus) and the other installed agents, the most recently used first.
+  // --model opus) and the other installed agents, the most recently used first. Shows them sorted
+  // by @ menu picks right away, then re-sorts once the slower terminal history is in. Any list
+  // already loaded stays up meanwhile.
   loadAgents(cx) {
-    this.agentChoices = [];
+    if (this.loadingAgents) return;
+    this.loadingAgents = true;
     cx.spawn(async (cx) => {
       const known = (await knownAgents().catch(() => [])).filter((a) => a.installed);
       const programOf = (argv) => known.find((a) => a.run[0] === argv[0]) ?? null;
@@ -1084,10 +1091,13 @@ export default class Notes extends View {
       }
       const same = (a, b) => a.join(" ") === b.join(" ");
       for (const a of known) if (!choices.some((c) => same(c.argv, a.run))) choices.push({ label: a.name, argv: a.run, program: a });
-      const used = await recentAgentUse(choices).catch(() => new Map());
-      choices.sort((a, b) => (used.get(b.argv.join(" ")) ?? 0) - (used.get(a.argv.join(" ")) ?? 0));
-      this.agentChoices = choices.length ? choices : [{ label: "Claude Code", argv: ["claude"], program: null }];
+      if (!choices.length) choices.push({ label: "Claude Code", argv: ["claude"], program: null });
+      const sortBy = (used) => [...choices].sort((a, b) => (used.get(b.argv.join(" ")) ?? 0) - (used.get(a.argv.join(" ")) ?? 0));
+      this.agentChoices = sortBy(pickedAgentUse());
       cx.notify();
+      const used = await recentAgentUse(choices).catch(() => null);
+      if (used) { this.agentChoices = sortBy(used); cx.notify(); }
+      this.loadingAgents = false;
     });
   }
 
@@ -1168,7 +1178,10 @@ export default class Notes extends View {
     const ask = plainText(line.slice(0, m.start) + " " + line.slice(end)).trim();
     const task = this.brief(this.indexOf(b.id), ask);
     rememberAgentUse(agent.argv);
-    this.agentChoices = null; // re-read next time, with this one on top
+    // On top next time; the list re-reads in the background so it never makes the menu wait.
+    const key = agent.argv.join(" ");
+    if (this.agentChoices) this.agentChoices = [...this.agentChoices].sort((a, b) => (b.argv.join(" ") === key) - (a.argv.join(" ") === key));
+    this.loadAgents(cx);
     cx.spawn(async (cx) => {
       const args = { space: this.spaceId, argv: agent.argv, focus: false };
       if (item.name) args.name = item.name;
@@ -1688,8 +1701,8 @@ export default class Notes extends View {
       const shown = s.tabs.filter((tab) => !tab.settled || tab.status === "blocked" || tab.active);
       // A collapsed space still shows the tabs waiting on you.
       const open = collapsed.has(s.id) ? shown.filter((tab) => tab.status === "blocked") : shown;
-      rows.push(this.spaceRow(t, s, fill(s), shown.length > 0 ? collapsed.has(s.id) : null));
-      for (const tab of open) rows.push(this.tabRow(t, s, tab));
+      rows.push(this.spaceGroup(t, s, [this.spaceRow(t, s, fill(s), shown.length > 0 ? collapsed.has(s.id) : null),
+        ...open.map((tab) => this.tabRow(t, s, tab))]));
     }
     return v_flex().size_full().min_h(0).text_size(13)
       .on_window_mouse_move((e, cx) => { if (e.pressed_button !== "left" && this.press) { this.press = null; cx.notify(); } })
@@ -1712,20 +1725,32 @@ export default class Notes extends View {
       .child(v_flex().id("sessions-list").flex_1().min_h(0).px(8).pb(8).gap(1)
         .overflow_y_scrollbar().track_scroll(this.sideScroll)
         .on_mouse_up("left", (_e, cx) => { this.press = null; cx.notify(); })
-        .children(rows));
+        .children(rows)
+        .child(this.dropEnd(t)));
   }
 
-  // folded: true/false for a space with tabs to fold away (its chevron), null for one without.
-  spaceRow(t, s, color, folded) {
+  // The blank space under the last space: dropping a dragged space there moves it to the end.
+  dropEnd(t) {
+    const p = this.press;
+    return div().id("sessions-drop-end").relative().flex_1().min_h(24)
+      .when(p?.over === "end", (el) => el.child(div().absolute().top(0).left(0).right(0).h(2).bg(t.accent)))
+      .on_mouse_move((_e, cx) => { if (this.press && this.press.over !== "end") { this.press.over = "end"; cx.notify(); } })
+      .on_mouse_up("left", (_e, cx) => {
+        const p = this.press;
+        this.press = null;
+        if (p?.over === "end") run("space.move", { id: p.id, index: spaces().length });
+        cx.notify();
+      });
+  }
+
+  // A space's row and its tabs, as one block to drag: the drop line goes above or below all of it.
+  spaceGroup(t, s, rows) {
     const p = this.press;
     const from = p ? spaces().findIndex((x) => x.id === p.id) : -1, here = spaces().findIndex((x) => x.id === s.id);
-    return h_flex().id(`sessions-space-${s.id}`).relative().h(30).px(8).gap(9).items_center().rounded(6).cursor_pointer()
-      .when(s.active, (el) => el.bg(t.selected ?? t.raised))
-      .when(!s.active, (el) => el.hover((x) => x.bg(t.hover)))
+    return v_flex().id(`sessions-group-${s.id}`).relative().gap(1)
       .when(p?.id === s.id && p.over !== s.id, (el) => el.opacity(0.5))
       .when(Boolean(p) && p.over === s.id && p.id !== s.id, (el) => el.child(div().absolute().left(0).right(0).h(2).bg(t.accent)
         .when(from < here, (x) => x.bottom(0)).when(from > here, (x) => x.top(0))))
-      .on_mouse_down("left", () => { this.press = { id: s.id, over: s.id }; })
       .on_mouse_move((_e, cx) => { if (this.press && this.press.over !== s.id) { this.press.over = s.id; cx.notify(); } })
       .on_mouse_up("left", (_e, cx) => {
         const p = this.press;
@@ -1734,6 +1759,15 @@ export default class Notes extends View {
         else if (p?.id === s.id) run("space.select", { id: s.id });
         cx.notify();
       })
+      .children(rows);
+  }
+
+  // folded: true/false for a space with tabs to fold away (its chevron), null for one without.
+  spaceRow(t, s, color, folded) {
+    return h_flex().id(`sessions-space-${s.id}`).h(30).px(8).gap(9).items_center().rounded(6).cursor_pointer()
+      .when(s.active, (el) => el.bg(t.selected ?? t.raised))
+      .when(!s.active, (el) => el.hover((x) => x.bg(t.hover)))
+      .on_mouse_down("left", () => { this.press = { id: s.id, over: s.id }; })
       .on_mouse_down("right", () => this.spaceMenu(s))
       .child(h_flex().w(15).flex_none().items_center().justify_center().child(div().size(9).rounded(3).bg(color)))
       .child(div().flex_initial().min_w(0).truncate().font_semibold().text_color(s.active ? t.foreground : t.muted).child(s.name))
