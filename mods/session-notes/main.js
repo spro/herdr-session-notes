@@ -6,11 +6,11 @@ import { View, div, svg, image } from "gpui-kit";
 import { h_flex, v_flex, EditorState, Editor, TextView, TextareaState, Textarea, ScrollHandle } from "gpui-base";
 import {
   spaces, agents, panes, focused, theme, settings, run, exec, home, appHome, checking, knownAgents, notify,
-  readTextFile, writeTextFile, watchFolder, window, nextCommand, props,
+  readTextFile, writeTextFile, watchFolder, window, nextCommand, props, openOverlay, shared, layout,
 } from "herdr";
 import * as fs from "fs/promises";
 import { dump, selftest } from "./selftest.js";
-import { parse, serialize, shortcut, block, blockKey, merge3, LIST, TEXT } from "./blocks.js";
+import { parse, serialize, shortcut, block, blockKey, merge3, takeOpen, LIST, TEXT } from "./blocks.js";
 
 const ROOT = () => `${home()}/notes/herdr`;
 const FRONT = /^---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/;
@@ -87,7 +87,27 @@ function charWidth(ch, size, mono) {
   return size * 0.53;
 }
 const slug = (s) => String(s ?? "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60) || "note";
-const today = () => new Date().toISOString().slice(0, 10);
+// A day as YYYY-MM-DD, in local time (toISOString's is UTC, a day ahead in the evening).
+const ymd = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+const today = () => ymd(new Date());
+// Notes are named <space>-<date>.md, or <space>-<date>-<n>.md for another one that day.
+const DATED = /-(\d{4}-\d{2}-\d{2})(?:-(\d+))?\.md$/i;
+const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+// "Thu, Dec 4" (with the year when it isn't this one).
+function dayLabel(date) {
+  const [y, m, d] = date.split("-").map(Number);
+  const w = new Date(y, m - 1, d).getDay();
+  return `${DAYS[w]}, ${MONTHS[m - 1]} ${d}${y === new Date().getFullYear() ? "" : `, ${y}`}`;
+}
+// What a note is called in the header and the date list: "Today", "Thu, Dec 4", "Thu, Dec 4 (2)".
+function noteLabel(n) {
+  if (!n) return "Notes";
+  // From before dated notes: its name. (Its file time is no date: every save replaces the file.)
+  if (!n.dated) return n.path.split("/").pop().replace(/\.md$/i, "");
+  const day = n.date === today() ? "Today" : dayLabel(n.date);
+  return n.seq > 1 ? `${day} (${n.seq})` : day;
+}
 const tidyHome = (p) => (p && p.startsWith(home()) ? "~" + p.slice(home().length) : p ?? "");
 
 // When each launcher was last used, by its argv joined with spaces: picks from the @ menu, and
@@ -220,6 +240,13 @@ function rememberTitle(id, title) {
   try { localStorage.setItem("tabTitles", JSON.stringify(Object.fromEntries([...titles].slice(-500)))); } catch {}
 }
 
+// When a file was made and last changed, in ms (0 when unknown). Herdr's fs has no stat.
+async function fileTimes(path) {
+  const out = (await exec("stat", ["-f", "%B %m", path]).catch(() => null))?.stdout ?? "";
+  const [made, changed] = out.trim().split(/\s+/).map((x) => Number(x) * 1000 || 0);
+  return { made: made || changed || 0, changed: changed || 0 };
+}
+
 // How to start a closed tab's agent again where it left off: { argv, folder, space }, or null.
 // The tab's finished terminal (hc keeps its herdr.tab label) ends with the agent's own resume
 // command; failing that, a Claude transcript that the SessionStart hook told it was that tab.
@@ -237,7 +264,7 @@ async function findSession(tab) {
   }
   const re = `Your tab links as \\[[^]]*\\]\\(herdr://tab/${tab}\\)`;
   const files = ((await exec("grep", ["-rlE", "--include=*.jsonl", re, `${home()}/.claude/projects`]).catch(() => null))?.stdout ?? "").split("\n").filter(Boolean);
-  const dated = await Promise.all(files.map(async (f) => ({ f, ms: (await fs.stat(f).catch(() => null))?.mtimeMs ?? 0 })));
+  const dated = await Promise.all(files.map(async (f) => ({ f, ms: (await fileTimes(f)).changed })));
   const f = dated.sort((a, b) => b.ms - a.ms)[0]?.f;
   if (!f) return null;
   const cwd = /"cwd":"((?:[^"\\]|\\.)*)"/.exec((await exec("grep", ["-m1", "-o", '"cwd":"[^"]*"', f]).catch(() => null))?.stdout ?? "")?.[1];
@@ -246,9 +273,21 @@ async function findSession(tab) {
 
 export default class Notes extends View {
   init(_props, cx) {
+    // The sessions sidebar (the session-notes-sidebar layout puts this mod there with part: "sessions").
+    if (props()?.part === "sessions") {
+      this.part = "sessions";
+      this.press = null;     // the space a mouse press began on, to drag it: { id, over }
+      this.sideScroll = ScrollHandle.new();
+      cx.timer.every(30000, (cx) => { if (window()?.visible !== false) cx.notify(); });
+      return;
+    }
     this.spaceId = null;
-    this.index = new Map(); // space id -> path
-    this.notes = [];        // every note: { path, space, dir }
+    this.index = new Map(); // space id -> its newest note's path
+    this.bySpace = new Map(); // space id -> its notes, newest first
+    this.chosen = new Map(); // space id -> an older note you opened, kept until + Note or a restart
+    this.notes = [];        // every note: { path, space, dir, date, seq, dated, open, first }
+    this.dates = false;     // showing the list of this space's notes
+    this.offer = null;      // after + Note: { from, count, label } to move open to-dos over
     this.path = null;
     this.disk = null;       // the file's text as last read or written
     this.front = "";
@@ -257,7 +296,7 @@ export default class Notes extends View {
     this.states = new Map(); // block id -> its live field
     this.widths = new Map(); // block id -> its field's laid-out width
     this.focusId = null;    // the block whose field has the keyboard
-    this.lastFocus = null;  // ...or had it last, for inserting links from the picker
+    this.lastFocus = null;  // ...or had it last
     this.soft = null;
     this.mention = null;    // the @ menu: { id, start, query, sel }
     this.sel = null;        // blocks selected across lines: { a, h } (anchor and head indexes)
@@ -267,7 +306,6 @@ export default class Notes extends View {
     this.dirty = false;
     this.source = null;     // EditorState while editing the whole file as markdown
     this.conflict = null;   // the file's text when it changed under an unsaved edit
-    this.picker = false;
     this.error = null;
     this.loading = true;
     cx.bind_keys(["SessionNotes", "SessionNotes > Editor", "SessionNotes > Input"].map((context) =>
@@ -298,14 +336,37 @@ export default class Notes extends View {
         if (e.isDirectory() && depth < 2) await walk(p, depth + 1);
         else if (!e.isDirectory() && /\.md$/i.test(e.name)) {
           const text = await readTextFile(p).catch(() => null);
-          notes.push({ path: p, dir, space: splitFront(text ?? "").space });
+          const { space, body } = splitFront(text ?? "");
+          // The date is in the name; a note from before dated notes sorts by its file's time, below
+          // a dated note from the same day.
+          const m = DATED.exec(e.name);
+          const date = m?.[1] ?? ymd(new Date((await fileTimes(p)).made || Date.now()));
+          const open = (body.match(/^\s*[-*+]\s+\[ \]/gm) ?? []).length;
+          // Its first line past the title, as plain text, for the date list.
+          const first = body.split("\n").filter((l) => l.trim() && !/^#\s/.test(l))
+            .map((l) => l.replace(/^\s*(#+\s*|[-*+]\s+(\[[ xX]\]\s*)?|\d+[.)]\s+|>\s*)/, "").replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
+              .replace(/(\*\*|__|~~|`)(.+?)\1/g, "$2").replace(/(^|\W)[*_](\S.*?)[*_](?=\W|$)/g, "$1$2").trim())[0] ?? "";
+          notes.push({ path: p, dir, space, date, seq: m ? Number(m[2] ?? 1) : 0, dated: Boolean(m), open, first });
         }
       }
     };
     await walk(ROOT(), 0);
     this.notes = notes;
-    this.index = new Map(notes.filter((n) => n.space).map((n) => [n.space, n.path]));
+    // Each space's notes, newest first; `index` keeps the newest, the one a space opens on.
+    this.bySpace = new Map();
+    const newest = [...notes].sort((a, b) => b.date.localeCompare(a.date) || b.seq - a.seq || a.path.localeCompare(b.path));
+    for (const n of newest) if (n.space) this.bySpace.set(n.space, [...(this.bySpace.get(n.space) ?? []), n]);
+    this.index = new Map([...this.bySpace].map(([id, list]) => [id, list[0].path]));
   }
+
+  // The note a space shows: one you went back to on purpose, else its newest.
+  pathFor(spaceId) {
+    const chosen = this.chosen.get(spaceId);
+    if (chosen && this.bySpace.get(spaceId)?.some((n) => n.path === chosen)) return chosen;
+    return this.index.get(spaceId) ?? null;
+  }
+
+  noteAt(path) { return this.notes.find((n) => n.path === path) ?? null; }
 
   setText(text) {
     this.disk = text;
@@ -425,7 +486,8 @@ export default class Notes extends View {
   // The space switched (or first render): save what's pending, then show its note.
   switchTo(space, cx) {
     this.spaceId = space?.id ?? null;
-    this.picker = false;
+    this.dates = false;
+    this.offer = null;
     const pending = this.dirty ? { path: this.path, text: this.front + this.body, disk: this.disk } : null;
     this.loading = true;
     cx.spawn(async (cx) => {
@@ -433,7 +495,7 @@ export default class Notes extends View {
       try {
         await this.scan();
         if (this.spaceId !== (space?.id ?? null)) return;
-        await this.load(space ? this.index.get(space.id) ?? null : null);
+        await this.load(space ? this.pathFor(space.id) : null);
       } catch (e) { this.error = String(e?.stack ?? e); }
       this.loading = false;
       this.follow(cx);
@@ -451,20 +513,66 @@ export default class Notes extends View {
     return space.name;
   }
 
+  // + Note: a new note dated today, beside the space's last one (or in its repo's folder). When
+  // the last one has open to-dos, a bar offers to move them over.
   create(space, cx) {
+    this.dates = false;
     cx.spawn(async (cx) => {
       try {
-        const dir = `${ROOT()}/${slug(await this.repoName(space))}`;
+        if (this.dirty) await this.save(cx);
+        await this.scan();
+        const last = this.bySpace.get(space.id)?.[0] ?? null;
+        const dir = last?.dir ?? `${ROOT()}/${slug(await this.repoName(space))}`;
         await exec("mkdir", ["-p", dir]);
         let path = `${dir}/${slug(space.name)}-${today()}.md`;
         for (let n = 2; (await readTextFile(path).catch(() => null)) != null; n++) path = `${dir}/${slug(space.name)}-${today()}-${n}.md`;
-        await writeTextFile(path, `---\nherdr-space: ${space.id}\n---\n# ${space.name}\n`, null);
+        await writeTextFile(path, `---\nherdr-space: ${space.id}\n---\n# ${dayLabel(today())}\n`, null);
+        this.chosen.delete(space.id);
         await this.scan();
         await this.load(path);
+        this.offer = last?.open > 0 ? { from: last.path, count: last.open, label: noteLabel(last) } : null;
         this.follow(cx);
         this.blocks.push(block("p"));
         this.syncFields();
         this.focusBlock(this.blocks.length - 1, 0, cx);
+      } catch (e) { this.error = String(e?.message ?? e); }
+      cx.notify();
+    });
+  }
+
+  // Opens one of this space's notes. An older one stays open for this space until + Note or a restart.
+  openNote(path, cx) {
+    this.dates = false;
+    this.offer = null;
+    if (path === this.index.get(this.spaceId)) this.chosen.delete(this.spaceId);
+    else this.chosen.set(this.spaceId, path);
+    if (path === this.path) return cx.notify();
+    cx.spawn(async (cx) => {
+      if (this.dirty) await this.save(cx);
+      await this.load(path);
+      this.follow(cx);
+      cx.notify();
+    });
+  }
+
+  // Moves the last note's open to-dos (and the lines under each) to the end of this one. The last
+  // note keeps its ticked ones and says where the rest went. Moving, not copying, keeps each to-do
+  // in one note, so `session-note check` finds it once.
+  moveOpen(cx) {
+    const offer = this.offer;
+    this.offer = null;
+    if (!offer) return cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const text = (await readTextFile(offer.from).catch(() => null)) ?? "";
+        const { front, body } = splitFront(text);
+        const { kept, moved } = takeOpen(parse(body), `Moved the open to-dos to the ${dayLabel(this.noteAt(this.path)?.date ?? today())} note.`);
+        if (!moved.length) return cx.notify();
+        await writeTextFile(offer.from, front + serialize(kept), text);
+        while (this.blocks.length && this.blocks.at(-1).type === "p" && !this.blocks.at(-1).text.trim()) this.blocks.pop();
+        this.blocks.push(block("h2", `From ${offer.label}`), ...moved.map((x) => ({ ...x, id: block(x.type).id })));
+        this.changed(cx);
+        await this.scan();
       } catch (e) { this.error = String(e?.message ?? e); }
       cx.notify();
     });
@@ -979,8 +1087,9 @@ export default class Notes extends View {
       if (has(s.name)) items.push({ kind: "space", id: s.id, name: s.name, sub: s.branch ? `space · ${s.branch}` : "space", status: s.status, rank: starts(s.name) ? 0 : 1 });
     }
     items.sort((a, b) => a.rank - b.rank);
-    const out = items.slice(0, q ? 5 : 7);
-    if (q) for (const agent of this.agentChoices ?? []) out.push({ kind: "new", name: this.mention.query.trim(), agent });
+    const out = items.slice(0, 5);
+    // With no name typed, the new tab goes unnamed and shows its agent's own title for its work.
+    for (const agent of this.agentChoices ?? []) out.push({ kind: "new", name: q ? this.mention.query.trim() : "", agent });
     return out;
   }
 
@@ -1022,6 +1131,7 @@ export default class Notes extends View {
       return cx.notify();
     }
     const agent = item.agent ?? { label: "Claude Code", argv: ["claude"] };
+    const label = item.name || agent.label;
     // The rest of the line it was started from is the agent's first message: the "@name" only
     // names the tab, links read as their names, and formatting marks drop.
     const line = this.read(st);
@@ -1030,7 +1140,8 @@ export default class Notes extends View {
     rememberAgentUse(agent.argv);
     this.agentChoices = null; // re-read next time, with this one on top
     cx.spawn(async (cx) => {
-      const args = { name: item.name, space: this.spaceId, argv: agent.argv, focus: false };
+      const args = { space: this.spaceId, argv: agent.argv, focus: false };
+      if (item.name) args.name = item.name;
       if (task) args.task = task;
       const r = await exec("herdr-app", ["do", "tab.new", JSON.stringify(args)]).catch((e) => ({ code: 1, stderr: String(e) }));
       let made = null;
@@ -1041,7 +1152,7 @@ export default class Notes extends View {
         return cx.notify();
       }
       // Link it in the note, then go to the new tab with its agent ready for typing.
-      put(`[${item.name}](herdr://tab/${tab})`, item.name, false);
+      put(`[${label}](herdr://tab/${tab})`, label, false);
       this.changed(cx);
       run("tab.select", { id: tab });
       if (made.terminal) run("pane.focus", { terminal: made.terminal });
@@ -1198,7 +1309,7 @@ export default class Notes extends View {
     return v_flex().id("mention-menu").absolute().top(top).left(left).w(menuW).p(4).gap(1)
       .bg(t.popover ?? t.surface).border(1).border_color(t.border).rounded(8).shadow_md()
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-      .child(div().px(8).pt(2).pb(4).text_size(11).text_color(t.dim).child(m.query ? (items[0]?.kind === "new" ? `No match for "${m.query}" · Enter starts a new tab` : `Sessions matching "${m.query}"`) : "Link a session"))
+      .child(div().px(8).pt(2).pb(4).text_size(11).text_color(t.dim).child(m.query ? (items[0]?.kind === "new" ? `No match for "${m.query}" · Enter starts a new tab` : `Sessions matching "${m.query}"`) : "Link a session, or start a new one"))
       .when(!items.length, (el) => el.child(div().px(8).py(6).text_size(12).text_color(t.dim).child("No tabs or spaces")))
       .children(items.map((it, k) => {
         const on = k === m.sel;
@@ -1211,7 +1322,7 @@ export default class Notes extends View {
           .on_mouse_down("left", (_e, cx) => { cx.stop_propagation(); this.pickMention(it, cx); })
           .child(icon)
           .child(div().flex_1().min_w(0).truncate().text_size(13).text_color(t.foreground)
-            .child(it.kind === "new" ? `New tab "${it.name}"` : it.name))
+            .child(it.kind === "new" ? (it.name ? `New tab "${it.name}"` : "New tab, named by its agent") : it.name))
           .when(it.kind === "new", (el) => el.child(div().flex_none().max_w(150).truncate().text_size(11).text_color(t.dim).child(it.agent?.label ?? "")))
           .when(it.kind !== "new", (el) => el
             .child(div().flex_none().max_w(110).truncate().text_size(11).text_color(t.dim).child(it.sub ?? ""))
@@ -1279,20 +1390,6 @@ export default class Notes extends View {
     cx.notify();
   }
 
-  insertLink(text, label, cx) {
-    this.picker = false;
-    if (this.source) { this.source.focus(); this.source.replace(text); return cx.notify(); }
-    const i = this.indexOf(this.lastFocus), b = this.blocks[i], st = b && this.states.get(b.id);
-    if (st && b.type !== "code") {
-      st.focus();
-      st.replace_with_token({ id: `${text}/${Date.now()}`, text, label });
-      b.text = this.read(st);
-      return this.changed(cx);
-    }
-    this.blocks.push(block("ul", text));
-    this.changed(cx);
-  }
-
   resolveConflict(keepMine, cx) {
     const file = this.conflict ?? "";
     this.conflict = null;
@@ -1327,7 +1424,7 @@ export default class Notes extends View {
     if (!at.length) return;
     const here = this.indexOf(this.focusId ?? this.lastFocus);
     const i = at.find((k) => k > here) ?? at[0];
-    this.picker = false;
+    this.dates = false;
     this.scroll.scroll_to_item(i);
     this.focusBlock(i, null, cx);
   }
@@ -1482,30 +1579,6 @@ export default class Notes extends View {
       .when(Boolean(menu), (el) => el.child(menu));
   }
 
-  pickerView(t) {
-    const rows = [];
-    for (const s of spaces()) {
-      rows.push(h_flex().id(`pick-space-${s.id}`).h(30).px(10).gap(8).items_center().rounded(6).cursor_pointer()
-        .hover((x) => x.bg(t.hover))
-        .on_click((_e, cx) => { this.insertLink(`[${s.name}](herdr://space/${s.id})`, s.name, cx); cx.notify(); })
-        .child(this.statusIcon(t, s.status))
-        .child(div().flex_1().truncate().font_semibold().child(s.name))
-        .child(div().text_size(11).text_color(t.dim).child(s.branch ?? "")));
-      for (const tab of s.tabs) {
-        const a = agents().find((x) => x.tab === tab.id);
-        rows.push(h_flex().id(`pick-tab-${tab.id}`).h(28).pl(28).pr(10).gap(8).items_center().rounded(6).cursor_pointer()
-          .hover((x) => x.bg(t.hover))
-          .on_click((_e, cx) => { this.insertLink(`[${tabLabel(tab)}](herdr://tab/${tab.id})`, tabLabel(tab), cx); cx.notify(); })
-          .child(a ? this.programIcon(t, a.program, 14) : div().size(14).flex_none())
-          .child(div().flex_1().truncate().text_color(t.muted).child(tabLabel(tab)))
-          .child(this.statusIcon(t, tab.status, 7)));
-      }
-    }
-    return v_flex().id("notes-picker").flex_1().min_h(0).overflow_y_scrollbar().p(6).gap(1)
-      .child(div().px(10).pt(4).pb(6).text_size(11).text_color(t.dim).child(this.lastFocus || this.source ? "Insert a link at the cursor" : "Add it to the end of the note"))
-      .children(rows);
-  }
-
   emptyView(t, space) {
     const loose = this.notes.filter((n) => !n.space || !spaces().some((s) => s.id === n.space));
     return v_flex().flex_1().min_h(0).overflow_y_scrollbar().p(16).gap(12)
@@ -1525,6 +1598,155 @@ export default class Notes extends View {
       .when(Boolean(this.error), (el) => el.child(div().text_size(11.5).text_color(t.blocked).child(this.error)));
   }
 
+  // ---------- the sessions sidebar ----------
+  // Every space with its tabs under it, each with its live status and for how long, like the
+  // old + Session list. In place of Herdr's Spaces and Agents lists, so it keeps their + button,
+  // right-click menu (sheet-side's) and drag to reorder.
+
+  sessionsView(t) {
+    const all = spaces();
+    const node = (function find(n) { if (n?.id === "sidebar") return n; for (const c of n?.children ?? []) { const f = find(c); if (f) return f; } return null; })(layout());
+    const narrow = typeof node?.size?.px === "number" && node.size.px < 160;
+    const colors = shared("space.colors") ?? {};
+    const fill = (s) => { const c = colors[s.id]; return typeof c === "string" && c.startsWith("#") ? c : t[c ?? "ansi6"] ?? t.ansi6 ?? t.accent; };
+    const waiting = all.flatMap((s) => s.tabs.filter((x) => x.status === "blocked").map((x) => ({ s, x })));
+    if (narrow) {
+      return v_flex().size_full().min_h(0).items_center().pt(6).gap(4)
+        .children(all.map((s) => h_flex().id(`rail-${s.id}`).size(26).flex_none().items_center().justify_center().rounded(6).cursor_pointer()
+          .when(s.active, (el) => el.bg(t.selected ?? t.raised)).hover((x) => x.bg(t.hover)).tooltip(s.name)
+          .on_click(() => run("space.select", { id: s.id }))
+          .on_mouse_down("right", () => this.spaceMenu(s))
+          .child(s.status ? this.statusIcon(t, s.status, 8) : div().size(9).rounded(3).bg(fill(s)))));
+    }
+    const mac = window()?.platform === "macos" && !window()?.fullscreen;
+    const rows = [];
+    for (const s of all) {
+      rows.push(this.spaceRow(t, s, fill(s)));
+      for (const tab of s.tabs) if (!tab.settled || tab.status === "blocked" || tab.active) rows.push(this.tabRow(t, s, tab));
+    }
+    return v_flex().size_full().min_h(0).text_size(13)
+      .on_window_mouse_move((e, cx) => { if (e.pressed_button !== "left" && this.press) { this.press = null; cx.notify(); } })
+      .when(mac, (el) => el.child(h_flex().flex_none().px(8).child(h_flex().id("sessions-search").h(28).flex_1().min_w(0).items_center().px(9).gap(8).rounded(7)
+        .bg(t.hover).text_color(t.dim).hover((x) => x.bg(t.selected ?? t.raised).text_color(t.foreground)).cursor_pointer()
+        .on_click(() => run("app.palette"))
+        .child(image("frame/welcome/herdr.png").size(16).rounded(4).flex_none())
+        .child(div().flex_1().min_w(0).truncate().text_size(12.5).child("Search or run")))))
+      .child(h_flex().h(30).flex_none().mt(1).mx(8).px(8).gap(6).items_center().text_size(11.5).font_medium().text_color(t.dim)
+        .child(div().flex_1().child("Spaces"))
+        .when(waiting.length > 0, (el) => el.child(div().id("sessions-waiting").h(18).px(6).flex_none().flex().items_center().rounded(9).cursor_pointer()
+          .bg(alpha(t.blocked, "26")).text_color(t.blocked).font_weight(600)
+          .hover((x) => x.bg(alpha(t.blocked, "40")))
+          .on_click(() => this.nextBlockedTab(waiting))
+          .child(`${waiting.length} need${waiting.length === 1 ? "s" : ""} you`)))
+        .child(h_flex().id("sessions-new-space").size(26).flex_none().items_center().justify_center().rounded(7).cursor_pointer()
+          .text_color(t.dim).hover((x) => x.bg(t.hover).text_color(t.foreground)).tooltip("New space")
+          .on_click(() => run("space.new"))
+          .child(svg("mods/workspace-chrome/plus.svg").size(15).flex_none())))
+      .child(v_flex().id("sessions-list").flex_1().min_h(0).px(8).pb(8).gap(1)
+        .overflow_y_scrollbar().track_scroll(this.sideScroll)
+        .on_mouse_up("left", (_e, cx) => { this.press = null; cx.notify(); })
+        .children(rows));
+  }
+
+  spaceRow(t, s, color) {
+    const p = this.press;
+    const from = p ? spaces().findIndex((x) => x.id === p.id) : -1, here = spaces().findIndex((x) => x.id === s.id);
+    return h_flex().id(`sessions-space-${s.id}`).relative().h(30).px(8).gap(9).items_center().rounded(6).cursor_pointer()
+      .when(s.active, (el) => el.bg(t.selected ?? t.raised))
+      .when(!s.active, (el) => el.hover((x) => x.bg(t.hover)))
+      .when(p?.id === s.id && p.over !== s.id, (el) => el.opacity(0.5))
+      .when(Boolean(p) && p.over === s.id && p.id !== s.id, (el) => el.child(div().absolute().left(0).right(0).h(2).bg(t.accent)
+        .when(from < here, (x) => x.bottom(0)).when(from > here, (x) => x.top(0))))
+      .on_mouse_down("left", () => { this.press = { id: s.id, over: s.id }; })
+      .on_mouse_move((_e, cx) => { if (this.press && this.press.over !== s.id) { this.press.over = s.id; cx.notify(); } })
+      .on_mouse_up("left", (_e, cx) => {
+        const p = this.press;
+        this.press = null;
+        if (p && p.id !== s.id && p.over === s.id) run("space.move", { id: p.id, index: here + 1 });
+        else if (p?.id === s.id) run("space.select", { id: s.id });
+        cx.notify();
+      })
+      .on_mouse_down("right", () => this.spaceMenu(s))
+      .child(h_flex().w(15).flex_none().items_center().justify_center().child(div().size(9).rounded(3).bg(color)))
+      .child(div().flex_initial().min_w(0).truncate().font_semibold().text_color(s.active ? t.foreground : t.muted).child(s.name))
+      .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(s.branch ?? ""));
+  }
+
+  tabRow(t, s, tab) {
+    const a = agents().filter((x) => x.tab === tab.id).sort((x, y) => (y.status === "working") - (x.status === "working"))[0];
+    const since = (a?.status === tab.status && a?.since) || (tab.status === "working" && tab.working_since) || null;
+    const on = s.active && tab.active;
+    const blocked = tab.status === "blocked";
+    return h_flex().id(`sessions-tab-${tab.id}`).h(28).pl(32).pr(8).gap(8).items_center().rounded(6).cursor_pointer()
+      .when(on, (el) => el.bg(t.hover))
+      .when(!on, (el) => el.hover((x) => x.bg(t.hover)))
+      .when(blocked && !on, (el) => el.bg(alpha(t.blocked, "14")))
+      .on_click(() => open("tab", tab.id))
+      .child(a ? this.programIcon(t, a.program, 14) : svg("mods/workspace-chrome/terminal.svg").size(14).flex_none().text_color(t.dim))
+      .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(on ? t.foreground : t.muted).child(tabLabel(tab)))
+      .when(Boolean(since), (el) => el.child(div().flex_none().text_size(11).text_color(blocked ? t.blocked : t.dim).child(ago(since))))
+      .when(Boolean(tab.status), (el) => el.child(this.statusIcon(t, tab.status, 7)));
+  }
+
+  // Herdr's own right-click menu for a space (rename, color, close…), from the sheet-side mod.
+  spaceMenu(s) {
+    openOverlay({ mod: "sheet-side", kind: "popup", width: 216, height: 260, props: { menu: "space", space: s.id } });
+  }
+
+  // The header's "N need you": the next tab waiting on you, after the one you're on.
+  nextBlockedTab(waiting) {
+    const f = focused();
+    const i = waiting.findIndex((w) => w.x.id === f?.tab);
+    const next = waiting[(i + 1) % waiting.length];
+    if (next) open("tab", next.x.id);
+  }
+
+  // The note's date in the header: a click lists the space's other notes.
+  dateButton(t, name, older) {
+    return h_flex().id("notes-dates").h(24).px(6).ml(-6).gap(4).flex_none().max_w_1_2().items_center().rounded(6).cursor_pointer()
+      .font_medium().when(this.dates, (el) => el.bg(t.raised))
+      .hover((x) => x.bg(t.hover))
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_click((_e, cx) => { cx.stop_propagation(); this.dates = !this.dates; cx.notify(); })
+      .child(div().min_w(0).truncate().child(name))
+      .when(older, (el) => el.child(div().flex_none().text_size(10.5).text_color(t.dim).child("older")))
+      .child(svg("mods/workspace-chrome/chevron-down.svg").size(12).flex_none().text_color(t.dim));
+  }
+
+  // The space's notes, newest first: the date, how many to-dos are still open and its first line.
+  datesView(t, space) {
+    const list = this.bySpace.get(space.id) ?? [];
+    const rows = list.map((n) => {
+      const on = n.path === this.path;
+      return v_flex().id(`date-${n.path}`).px(10).py(6).gap(1).rounded(6).cursor_pointer()
+        .when(on, (el) => el.bg(t.raised))
+        .hover((x) => x.bg(t.hover))
+        .on_click((_e, cx) => this.openNote(n.path, cx))
+        .child(h_flex().gap(8).items_center()
+          .child(div().flex_1().min_w(0).truncate().text_size(13).text_color(t.foreground).child(noteLabel(n) === "Today" ? `Today · ${dayLabel(n.date)}` : noteLabel(n)))
+          .when(!n.dated, (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child("undated")))
+          .child(div().flex_none().text_size(11).text_color(n.open ? t.muted : t.dim).child(n.open ? `${n.open} open` : "all done")))
+        .when(Boolean(n.first), (el) => el.child(div().w_full().truncate().text_size(11.5).text_color(t.dim).child(n.first)));
+    });
+    return v_flex().id("notes-date-list").flex_1().min_h(0).overflow_y_scrollbar().p(6).gap(1)
+      .child(div().px(10).pt(4).pb(6).text_size(11).text_color(t.dim).child(`${space.name}'s notes`))
+      .children(rows)
+      .child(div().h(1).mx(6).my(4).bg(t.border))
+      .child(h_flex().id("notes-new-today").h(28).px(10).items_center().rounded(6).cursor_pointer().text_size(12.5).text_color(t.muted)
+        .hover((x) => x.bg(t.hover).text_color(t.foreground))
+        .on_click((_e, cx) => this.create(space, cx))
+        .child(list.some((n) => n.dated && n.date === today()) ? "Another note for today" : "New note for today"));
+  }
+
+  // After + Note: the last note's open to-dos, and whether to move them here.
+  offerBar(t) {
+    const o = this.offer;
+    return h_flex().flex_none().mx(14).mb(4).px(10).py(6).gap(8).items_center().rounded(8).bg(alpha(t.accent, "1a"))
+      .child(div().flex_1().min_w(0).text_size(12).child(`${o.label} has ${o.count} open to-do${o.count === 1 ? "" : "s"}.`))
+      .child(this.button(t, "notes-move", "Move them here", (cx) => this.moveOpen(cx), true))
+      .child(this.button(t, "notes-leave", "Leave them", (cx) => { this.offer = null; cx.notify(); }));
+  }
+
   button(t, id, label, onClick, strong = false) {
     return div().id(id).h(24).px(8).flex_none().flex().items_center().rounded(6).cursor_pointer()
       .text_size(11.5).text_color(strong ? t.foreground : t.muted)
@@ -1537,9 +1759,14 @@ export default class Notes extends View {
 
   render(cx) {
     const t = theme();
+    if (this.part === "sessions") return this.sessionsView(t);
     const space = spaces().find((s) => s.active) ?? null;
     if ((space?.id ?? null) !== this.spaceId) this.switchTo(space, cx);
-    const name = this.path ? this.path.split("/").pop().replace(/\.md$/i, "") : "Notes";
+    const note = this.path ? this.noteAt(this.path) : null;
+    const name = this.path ? noteLabel(note) : "Notes";
+    const mine = space ? this.bySpace.get(space.id) ?? [] : [];
+    const older = Boolean(this.path) && mine.length > 0 && mine[0].path !== this.path;
+    const hasToday = mine.some((n) => n.dated && n.date === today());
     const state = this.conflict != null ? "" : this.dirty ? "Saving…" : "";
     const waiting = this.path ? this.waiting() : { count: 0, at: [] };
 
@@ -1550,10 +1777,10 @@ export default class Notes extends View {
     const header = h_flex().h(bare ? 32 : 42).flex_none().px(14).gap(6).items_center()
       .when(!bare, (el) => el.border_b(1).border_color(t.border))
       .when(bare, (el) => el.text_size(12.5)
-        .child(div().flex_none().max_w_1_2().font_medium().truncate().child(name))
+        .child(this.dateButton(t, name, older))
         .child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(folder)))
       .when(!bare, (el) => el.child(v_flex().flex_1().min_w(0).overflow_hidden()
-        .child(div().w_full().font_semibold().truncate().child(name))
+        .child(h_flex().w_full().child(this.dateButton(t, name, older)))
         .when(Boolean(folder), (el) => el.child(div().w_full().text_size(10.5).text_color(t.dim).truncate().child(folder)))))
       .when(Boolean(state), (el) => el.child(div().text_size(11).text_color(t.dim).child(state)))
       .when(waiting.count > 0 && !this.source, (el) => el.child(div().id("notes-waiting").h(22).px(7).flex_none().flex().gap(5).items_center().rounded(11)
@@ -1564,7 +1791,8 @@ export default class Notes extends View {
         .child(div().size(6).rounded(3).bg(t.blocked))
         .child(`${waiting.count} need${waiting.count === 1 ? "s" : ""} you`)))
       .when(Boolean(this.path), (el) => el
-        .child(this.button(t, "notes-link", this.picker ? "Cancel" : "+ Session", (cx) => { this.picker = !this.picker; cx.notify(); }))
+        .when(older && !this.source, (el) => el.child(this.button(t, "notes-newest", mine[0].dated && mine[0].date === today() ? "Today" : "Newest", (cx) => this.openNote(mine[0].path, cx))))
+        .when(!hasToday && !this.source && Boolean(space), (el) => el.child(this.button(t, "notes-new", "+ Note", (cx) => this.create(space, cx))))
         .child(this.source
           ? this.button(t, "notes-done", "Done", (cx) => this.doneSource(cx), true)
           : this.button(t, "notes-source", "Source", (cx) => this.editSource(cx))));
@@ -1578,7 +1806,7 @@ export default class Notes extends View {
     const font = settings();
     const body = this.error && !this.path ? div().p(16).text_size(11.5).text_color(t.blocked).child(this.error)
       : this.loading ? div().p(16).text_size(12).text_color(t.dim).child("Loading…")
-      : this.picker ? this.pickerView(t)
+      : this.dates && space ? this.datesView(t, space)
       : !this.path ? this.emptyView(t, space)
       : this.source ? div().flex_1().min_h(0).p(8).child(Editor.new(this.source).font_family(font.font_family).text_size(13).size_full())
       : this.document(t);
@@ -1587,16 +1815,18 @@ export default class Notes extends View {
       .when(!bare, (el) => el.rounded(10).bg(t.background).border_1().border_color(t.border))
       .text_color(t.foreground).text_size(14)
       .on_action("session_notes_escape", (_e, cx) => {
-        if (this.picker) { this.picker = false; cx.notify(); }
+        if (this.dates) { this.dates = false; cx.notify(); }
         else if (this.source) this.doneSource(cx);
         else if (this.focusId) this.act(this.focusId, "escape", cx);
       })
       .child(header)
       .when(Boolean(conflictBar), (el) => el.child(conflictBar))
+      .when(Boolean(this.offer) && !this.dates && !this.source, (el) => el.child(this.offerBar(t)))
       .child(body);
   }
 
   async close(cx) {
+    if (this.part) return;
     this.watch?.cancel();
     if (this.dirty && this.path && this.conflict == null) await writeTextFile(this.path, this.front + this.body, this.disk).catch(() => null);
   }

@@ -162,3 +162,22 @@ export function merge3(base, mine, theirs, key = (x) => x) {
   }
   return { items: out, conflicts };
 }
+
+// Splits a note's blocks into what stays and the open to-dos that move to a newer note: each
+// unticked to-do with the list items indented under it, re-indented from 0. Where the first one
+// was, the note that stays gets a line saying where they went (`note`).
+export function takeOpen(blocks, note) {
+  const kept = [], moved = [];
+  let told = false;
+  for (let i = 0; i < blocks.length; i++) {
+    const b = blocks[i];
+    if (b.type !== "todo" || b.checked) { kept.push(b); continue; }
+    let j = i + 1;
+    while (j < blocks.length && (blocks[j].indent ?? 0) > (b.indent ?? 0) && LIST.has(blocks[j].type)) j++;
+    const base = b.indent ?? 0;
+    moved.push(...blocks.slice(i, j).map((x) => ({ ...x, indent: (x.indent ?? 0) - base })));
+    if (!told) { kept.push(block("p", note)); told = true; }
+    i = j - 1;
+  }
+  return { kept, moved };
+}

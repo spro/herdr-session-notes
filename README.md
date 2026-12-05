@@ -1,7 +1,8 @@
 # herdr-session-notes
 
-A notes panel for the [Herdr](https://herdr.dev) app: one markdown note per space, edited in
-place like Notion, with live links to your herdr sessions.
+A notes panel for the [Herdr](https://herdr.dev) app: markdown notes for each space, one per
+day, edited in place like Notion, with live links to your herdr sessions. An optional layout
+also replaces Herdr's Spaces and Agents lists with one list of every space and its sessions.
 
 - **Live editing.** Every line is editable where it sits. `# ` makes a heading, `- ` a list,
   `[] ` a to-do (Cmd-Enter ticks it), `> ` a quote, ```` ``` ```` a code block; `**bold**`,
@@ -13,19 +14,33 @@ place like Notion, with live links to your herdr sessions.
   `file:///…` addresses show as links. A click opens them in the Mac's default app.
 - **`@` mentions.** Type `@` to link a tab or space, or start a new agent tab (any of your
   installed agents or `keys.json` launchers) with the rest of the line as its first message.
+  `@name` names the tab; pick New tab straight after `@` to leave it unnamed, and the tab
+  shows the agent's own title for its work (Claude Code writes one as it starts).
 - **Follow-ups.** Cmd-Shift-Enter sends a line to the agent linked on it, or on the item it's
   nested under, so you can ask the session already on a task without leaving the note.
 - **Agents edit alongside you.** When the file changes while you type, both sets of changes are
   merged block by block and saved; where you and the agent changed the same lines, yours stay
   and the lines the agent added follow them. (Source mode still asks which to keep.)
+- **Dated notes.** **+ Note** starts a note for today (`<space>-<date>.md`). If the last note
+  has open to-dos, a bar offers to move them over, with the lines under each; the last note
+  keeps its ticked ones and says where the rest went. Click the date in the header for the
+  space's other notes, newest first, with how many to-dos each still has open. An older note
+  you open stays open for that space until you press + Note or restart; Today/Newest goes back.
+- **Sessions sidebar** (the `session-notes-sidebar` layout): each space with its tabs under it,
+  their live status and for how long, in place of Herdr's Spaces and Agents lists. Click to go
+  there; "N need you" goes to the next waiting tab. It keeps Herdr's + button, right-click space
+  menu and drag to reorder.
 - Notes are plain files in `~/notes/herdr/<repo>/`, tied to their space by front matter
   (`herdr-space: <id>`), so agents can read and write them too.
 
 ## Agents and the note
 
 `scripts/session-note` (linked to `~/.local/bin` by the installer) lets an agent read and update
-the note for the space its terminal is in: `show`, `mine` (the items and sections that mention
-its tab), `add --under`, `check`, `replace`, `undo`. Edits are small patches with a version
+the notes for the space its terminal is in: `show` (the newest note), `mine` (the items and
+sections that mention its tab, from all of the space's notes), `add --under`, `check`,
+`replace`, `undo`. Lines an agent names are looked for in the notes that link its tab and the
+newest note, so it still finds its to-dos after a new day's note starts; plain `add` writes
+to the newest note. Edits are small patches with a version
 check, and a copy of the note is saved to `~/notes/herdr/.history/` before each one.
 `session-note --rule` prints the instructions for agents; for Claude Code, run it from a
 SessionStart hook, and `session-note context` from a UserPromptSubmit hook to show an agent
@@ -37,18 +52,23 @@ its parts of the note when they change. Codex takes the same two hooks in `~/.co
 ```sh
 ./scripts/install.sh                                   # links mods/ and layouts/ into ~/.config/herdr-app
 herdr-app do layout.switch '{"name":"session-notes"}'  # then press Notes in the tab bar
+herdr-app do layout.switch '{"name":"session-notes-sidebar"}'  # the same, with the sessions sidebar
 ```
 
 After a `git pull`, run `./scripts/reload.sh` so Herdr loads the new version (it doesn't
 notice changes behind the links by itself).
 
 `layouts/session-notes.json` is Herdr's 0.1.19 `main` layout with the notes panel added;
-`mods/session-notes-tabs` is Herdr's `sheet-tabs` tab bar with a Notes button.
+`layouts/session-notes-sidebar.json` is the same with the sessions list in place of the Spaces
+and Agents lists; `mods/session-notes-tabs` is Herdr's `sheet-tabs` tab bar with a Notes button.
 
 ## Develop
 
 - `scripts/dev.sh` runs `reload.sh` on every save (needs `entr`).
-- `node --test mods/session-notes/tests/` tests the markdown parser and the merge, no app needed.
+- `node --test mods/session-notes/tests/` tests the markdown parser, the merge and moving open
+  to-dos, no app needed.
+- `python3 -m unittest discover scripts/tests` tests `session-note` with dated notes, using
+  stand-in `hc` and `herdr-app` commands and a temporary notes folder.
 - `mods/session-notes/tests/realtest.sh` tests it in the running app: a scripted self-test
   (`herdr-app do session-notes.selftest`), then real keystrokes through Hammerspoon's `hs` CLI.
   It uses a scratch space and removes it afterwards.
@@ -57,6 +77,7 @@ notice changes behind the links by itself).
 
 Apache 2.0, see [LICENSE](LICENSE).
 
-`layouts/session-notes.json` and `mods/session-notes-tabs/` (`main.js`, `sidebar.js`) are
-copies of Herdr's `main` layout and `sheet-tabs` mod, also Apache 2.0 ([Herdr's license](licenses/herdr-LICENSE)).
-The changes add the notes panel to the layout and a Notes button to the tab bar.
+`layouts/session-notes.json`, `layouts/session-notes-sidebar.json` and `mods/session-notes-tabs/`
+(`main.js`, `sidebar.js`) are copies of Herdr's `main` layout and `sheet-tabs` mod, also Apache 2.0
+([Herdr's license](licenses/herdr-LICENSE)). The changes add the notes panel to the layouts,
+the sessions list to the sidebar one, and a Notes button to the tab bar.

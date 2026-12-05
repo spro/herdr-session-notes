@@ -1,7 +1,7 @@
 // Markdown <-> blocks round trips and the three-way merge, outside the app: node --test tests/
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { parse, serialize, shortcut, block, blockKey, merge3 } from "../blocks.js";
+import { parse, serialize, shortcut, block, blockKey, merge3, takeOpen } from "../blocks.js";
 
 const round = (md) => serialize(parse(md));
 const shape = (md) => parse(md).map((b) => [b.type, b.indent, b.text, ...(b.type === "todo" ? [b.checked] : [])]);
@@ -100,4 +100,33 @@ test("merge keeps mine's own objects so open fields survive", () => {
   assert.equal(items[2], mine[2]);
   assert.deepEqual(items.map((b) => b.text), ["T", "a typed", "", "b", "c"]);
   assert.equal(serialize(items), "# T\n\n- a typed\n- b\n- c\n");
+});
+
+test("open to-dos move to a new note with the lines under them; ticked ones stay", () => {
+  const md = [
+    "# Wed, Dec 3", "", "## Todo", "",
+    "- [x] done one", "  - [ ] open under a ticked one",
+    "- [ ] fix it [Fix](herdr://tab/tb1)", "  - found the cause", "    - deeper note",
+    "- plain item [Fix](herdr://tab/tb1)",
+    "- [ ] second open", "",
+    "## Notes", "", "- [ ] open in another section", "",
+  ].join("\n");
+  const { kept, moved } = takeOpen(parse(md), "Moved the open to-dos to the Thu, Dec 4 note.");
+  assert.equal(serialize(kept), [
+    "# Wed, Dec 3", "", "## Todo", "", "- [x] done one", "",
+    "Moved the open to-dos to the Thu, Dec 4 note.", "",
+    "- plain item [Fix](herdr://tab/tb1)", "", "## Notes", "",
+  ].join("\n"));
+  assert.equal(serialize(moved), [
+    "- [ ] open under a ticked one",
+    "- [ ] fix it [Fix](herdr://tab/tb1)", "  - found the cause", "    - deeper note",
+    "- [ ] second open",
+    "- [ ] open in another section", "",
+  ].join("\n"));
+});
+
+test("a note with no open to-dos moves nothing and gains no line", () => {
+  const { kept, moved } = takeOpen(parse("# A\n\n- [x] done\n- plain\n"), "moved");
+  assert.equal(moved.length, 0);
+  assert.equal(serialize(kept), "# A\n\n- [x] done\n- plain\n");
 });

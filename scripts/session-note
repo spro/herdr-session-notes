@@ -1,20 +1,24 @@
 #!/usr/bin/env python3
 """session-note: read and edit the herdr session note for the space this terminal is in.
 
-The note is the markdown file in ~/notes/herdr/ whose front matter says
-`herdr-space: <id>`; the Herdr app's notes panel shows it and follows edits live.
+A space's notes are the markdown files in ~/notes/herdr/ whose front matter says
+`herdr-space: <id>`, one per day (<space>-<date>.md); the Herdr app's notes panel shows
+them and follows edits live. "The note" is the newest one.
 
   session-note path              the note's path (exit 1 if this space has none)
   session-note show              the whole note, with its version
-  session-note mine              the parts that mention this agent's tab: a list item and
-                                 everything indented under it, or a heading's whole section
+  session-note mine              the parts that mention this agent's tab, from all of the
+                                 space's notes: a list item and everything indented under
+                                 it, or a heading's whole section
   session-note link              a link to this tab, to put in the note: [name](herdr://tab/<id>)
   session-note add TEXT [--under ANCHOR] [--no-link]
-                                 append lines at the end, or at the end of the item or section
-                                 whose line contains ANCHOR; a new top-level item gets this
-                                 tab's link unless --no-link
+                                 append lines at the end of the newest note, or at the end of
+                                 the item or section whose line contains ANCHOR; a new
+                                 top-level item gets this tab's link unless --no-link
   session-note check TEXT        tick the to-do containing TEXT (uncheck: untick it)
   session-note replace OLD NEW   replace OLD, which must appear exactly once
+ANCHOR, TEXT and OLD are looked for in the notes that link this tab and the newest note,
+newest first; they must match in only one note.
   session-note history           saved copies from before each edit; undo restores the last
   session-note --rule            how agents should use this (prints nothing outside herdr)
   session-note context           for a prompt hook: this agent's parts when they changed
@@ -58,7 +62,23 @@ def me():
     return {"terminal": term, "space": space, "tab": tab} if space else None
 
 
-def find_note(space):
+DATED = re.compile(r"-(\d{4}-\d{2}-\d{2})(?:-(\d+))?\.md$", re.I)
+
+
+def note_key(path):
+    """Sorts notes by day: the date in the name, else (from before dated notes) the file's time,
+    below a dated note from the same day."""
+    m = DATED.search(os.path.basename(path))
+    if m:
+        return (m.group(1), int(m.group(2) or 1), path)
+    st = os.stat(path)
+    made = getattr(st, "st_birthtime", None) or st.st_mtime
+    return (time.strftime("%Y-%m-%d", time.localtime(made)), 0, path)
+
+
+def notes_for(space):
+    """The space's notes, newest first."""
+    found = []
     for dirpath, dirs, files in os.walk(ROOT):
         dirs[:] = [d for d in dirs if not d.startswith(".")]
         for f in files:
@@ -71,8 +91,37 @@ def find_note(space):
             except OSError:
                 continue
             if m and re.search(rf"^herdr-space:\s*{re.escape(space)}\s*$", m.group(1), re.M):
-                return p
-    return None
+                found.append(p)
+    return sorted(found, key=lambda p: (note_key(p)[0], note_key(p)[1]), reverse=True)
+
+
+def find_note(space):
+    """The newest note: the one the panel opens on, where new lines go."""
+    notes = notes_for(space)
+    return notes[0] if notes else None
+
+
+def links_me(text, who):
+    return any(m and m in text for m in (f"herdr://tab/{who['tab']}", f"herdr://terminal/{who['terminal']}"))
+
+
+def candidates(who):
+    """Where to look for a line an agent names: the notes linking its tab, and the newest note."""
+    notes = notes_for(who["space"])
+    out = [p for i, p in enumerate(notes) if i == 0 or links_me(read(p), who)]
+    if not out:
+        die("this space has no session note yet (session-note add creates one)")
+    return out
+
+
+def pick(who, text, what):
+    """The one note among candidates() whose body contains text."""
+    hits = [p for p in candidates(who) if text in split(read(p))[1]]
+    if not hits:
+        die(f"no line contains {text!r}")
+    if len(hits) > 1:
+        die(f"{what} {text!r} is in {len(hits)} notes ({', '.join(os.path.basename(h) for h in hits)}): give more of the line")
+    return hits[0]
 
 
 def tab_info(tab):
@@ -242,13 +291,15 @@ def create_note(who):
     slug = lambda s: re.sub(r"[^a-z0-9]+", "-", s.lower()).strip("-")[:60] or "note"
     folder = os.path.join(ROOT, slug(repo))
     os.makedirs(folder, exist_ok=True)
+    notes = notes_for(who["space"])
+    folder = os.path.dirname(notes[0]) if notes else folder
     path = os.path.join(folder, f"{slug(name)}-{time.strftime('%Y-%m-%d')}.md")
     n = 2
     while os.path.exists(path):
         path = os.path.join(folder, f"{slug(name)}-{time.strftime('%Y-%m-%d')}-{n}.md")
         n += 1
     with open(path, "w", encoding="utf-8") as fh:
-        fh.write(f"---\nherdr-space: {who['space']}\n---\n# {name}\n")
+        fh.write(f"---\nherdr-space: {who['space']}\n---\n# {time.strftime('%a, %b')} {time.localtime().tm_mday}\n")
     return path
 
 
@@ -289,12 +340,28 @@ def render_mine(who, path, text):
     return "\n".join(out).rstrip() + "\n"
 
 
+def all_mine(who):
+    """This tab's parts of each of the space's notes, newest first: [(path, text, part)]."""
+    out = []
+    for p in notes_for(who["space"]):
+        text = read(p)
+        part = render_mine(who, p, text)
+        if part:
+            out.append((p, text, part))
+    return out
+
+
 def cmd_mine():
     who, path = need_note()
-    text = read(path)
-    part = render_mine(who, path, text)
-    print(f"# {path} (version {version(text)}): the parts that mention {link(who)}\n")
-    print(part or "Nothing in the note mentions this tab yet.")
+    found = all_mine(who)
+    if not found:
+        text = read(path)
+        print(f"# {path} (version {version(text)}): the parts that mention {link(who)}\n")
+        print("Nothing in the notes mentions this tab yet.")
+        return
+    for i, (p, text, part) in enumerate(found):
+        print(f"{'' if i == 0 else chr(10)}# {p} (version {version(text)}): the parts that mention {link(who)}\n")
+        print(part, end="")
 
 
 def cmd_add(args):
@@ -310,6 +377,8 @@ def cmd_add(args):
     if not text:
         die("add needs text")
     who, path = need_note(create=True)
+    if under:
+        path = pick(who, under, "the anchor")
     old = read(path)
     _, body = split(old)
     lines = body.rstrip("\n").split("\n") if body.strip() else []
@@ -338,7 +407,8 @@ def cmd_check(args, tick):
         k = args.index("--version"); expected = args[k + 1]; args = args[:k] + args[k + 2:]
     if not args:
         die("check needs text from the to-do")
-    _, path = need_note()
+    who, _ = need_note()
+    path = pick(who, args[0], "the to-do")
     old = read(path)
     _, body = split(old)
     lines = body.split("\n")
@@ -357,7 +427,8 @@ def cmd_replace(args):
     if len(args) != 2:
         die("replace needs OLD and NEW")
     old_s, new_s = args
-    _, path = need_note()
+    who, _ = need_note()
+    path = pick(who, old_s, "the text")
     old = read(path)
     front, body = split(old)
     n = body.count(old_s)
@@ -367,15 +438,21 @@ def cmd_replace(args):
 
 
 def cmd_history(undo=False):
-    _, path = need_note()
-    hist = os.path.join(HISTORY, os.path.splitext(os.path.basename(path))[0])
-    copies = sorted(os.listdir(hist)) if os.path.isdir(hist) else []
+    who, _ = need_note()
+    # Copies of every note in the space, oldest first; undo restores the last one taken.
+    copies = []
+    for p in notes_for(who["space"]):
+        hist = os.path.join(HISTORY, os.path.splitext(os.path.basename(p))[0])
+        for c in (os.listdir(hist) if os.path.isdir(hist) else []):
+            copies.append((c, os.path.join(hist, c), p))
+    copies.sort()
     if not undo:
-        print("\n".join(os.path.join(hist, c) for c in copies) or "no saved copies yet")
+        print("\n".join(full for _, full, _ in copies) or "no saved copies yet")
         return
     if not copies:
         die("no saved copy to restore")
-    last = os.path.join(hist, copies[-1])
+    _, last, path = copies[-1]
+    hist = os.path.dirname(last)
     old = read(path)
     shutil.copyfile(path, os.path.join(hist, time.strftime("%Y%m%d-%H%M%S") + "-undo.md"))
     shutil.copyfile(last, path)
@@ -387,8 +464,8 @@ RULE = """This herdr space has a session note: a markdown file the person keeps 
 Herdr app's notes panel, with live links to agent tabs like yours. Use `session-note` for it:
 
 - `session-note mine`: the parts that mention your tab (items, the sub-items under them, and
-  sections whose heading links you). Read it when you start, and when it's mentioned to you.
-  `session-note show` prints the whole note.
+  sections whose heading links you), from all of the space's notes (one per day). Read it when
+  you start, and when it's mentioned to you. `session-note show` prints the newest note.
 - When you finish something listed there, tick it: `session-note check "<text of the to-do>"`.
 - Record what the person would want to see later (a decision, a finding, a blocker, a new
   question) under the related item: `session-note add "- <finding>" --under "<text of the item>"`.
@@ -413,11 +490,9 @@ def cmd_context():
     who = me()
     if not who:
         return
-    path = find_note(who["space"])
-    if not path:
-        return
-    text = read(path)
-    part = render_mine(who, path, text)
+    found = all_mine(who)
+    part = "".join(f"({p}, version {version(t)})\n{x}\n" for p, t, x in found) if len(found) > 1 else (found[0][2] if found else None)
+    path, text = (found[0][0], found[0][1]) if found else (None, "")
     key = os.path.join(STATE, f"{os.environ.get('HC_SCOPE', 'x')}-{who['terminal']}")
     digest = version(part or "")
     try:
@@ -429,7 +504,9 @@ def cmd_context():
     os.makedirs(STATE, exist_ok=True)
     with open(key, "w") as fh:
         fh.write(digest)
-    if part:
+    if part and len(found) > 1:
+        print(f"Your parts of the session notes are new or changed:\n\n{part}")
+    elif part:
         print(f"Your parts of the session note ({path}, version {version(text)}) are new or changed:\n\n{part}")
 
 

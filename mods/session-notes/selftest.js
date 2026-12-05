@@ -3,12 +3,13 @@
 //   herdr-app do session-notes.selftest  runs scripted edits through the real fields of a scratch note
 //                                and writes data/session-notes-test/results.json
 // The self-test only runs on a note whose file name has "session-notes-selftest" in it.
-import { appHome, notify, readTextFile, writeTextFile } from "herdr";
+import { appHome, notify, readTextFile, writeTextFile, spaces } from "herdr";
 import * as fs from "fs/promises";
 import { block, parse } from "./blocks.js";
 
 const DIR = () => `${appHome()}/data/session-notes-test`;
 const wait = (cx, ms) => new Promise((done) => cx.timer.after(ms, () => done()));
+const until = async (cx, ok, ms = 5000) => { for (let t = 0; t < ms && !ok(); t += 50) await wait(cx, 50); };
 
 export function snapshot(view) {
   const i = view.indexOf(view.focusId), st = view.states.get(view.focusId);
@@ -91,6 +92,8 @@ export async function selftest(view, cx) {
 
     await type(" @");
     check("@ opens the menu", Boolean(view.mention), view.mention);
+    await wait(cx, 300); // the agents to start load in the background
+    check("with no name typed, the menu offers an unnamed New tab", view.mentionItems().some((it) => it.kind === "new" && !it.name), view.mentionItems());
     const target = view.mentionItems().find((it) => it.kind === "tab")?.name ?? "";
     await type(target.slice(0, 3));
     const items = view.mentionItems();
@@ -205,6 +208,37 @@ export async function selftest(view, cx) {
       brief.startsWith("fix the redirect after 3DS") && brief.includes("Section: Checkout revamp › Payments")
       && brief.includes("Part of: Support Apple Pay") && brief.includes("- happens only on Safari")
       && !brief.includes("refunds"), brief);
+
+    // Dated notes: + Note starts today's note and offers this one's open to-dos; moving them
+    // leaves the ticked ones and a line saying where they went; an older note stays open for its space.
+    const space = spaces().find((s) => s.active);
+    const first = view.path;
+    view.blocks = parse(["# Old", "", "- [x] shipped", "- [ ] fix rounding", "  - found it", "- [ ] tax export", ""].join("\n"));
+    view.changed(cx);
+    view.saveTask?.cancel();
+    await view.save(cx);
+    await view.scan();
+    view.create(space, cx);
+    await until(cx, () => view.path !== first && !view.loading);
+    const created = view.path;
+    check("+ Note opens a note named for today", /session-notes-selftest-\d{4}-\d{2}-\d{2}\.md$/.test(created ?? ""), created);
+    check("...and offers the last note's 2 open to-dos", view.offer?.count === 2 && view.offer?.from === first, view.offer);
+    view.moveOpen(cx);
+    await until(cx, () => view.body.includes("fix rounding"));
+    await wait(cx, 900);
+    check("moving brings them, with the line under one", view.body.includes("- [ ] fix rounding\n  - found it\n- [ ] tax export"), view.body);
+    const old = await readTextFile(first);
+    check("the old note keeps the ticked one and says where the rest went",
+      old.includes("- [x] shipped") && !old.includes("fix rounding") && old.includes("Moved the open to-dos"), old);
+    check("the new note is the newest", view.index.get(space.id) === created, view.index.get(space.id));
+    view.openNote(first, cx);
+    await until(cx, () => view.path === first);
+    view.switchTo(space, cx);
+    await until(cx, () => !view.loading);
+    check("an older note you opened stays open for its space", view.path === first, view.path);
+    view.openNote(created, cx);
+    await until(cx, () => view.path === created);
+    check("opening the newest forgets the older choice", !view.chosen.has(space.id), [...view.chosen]);
   } catch (e) {
     results.push({ step: "crash", ok: false, got: `${e}\n${e?.stack ?? ""}` });
   }
