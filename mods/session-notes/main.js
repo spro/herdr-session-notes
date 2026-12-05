@@ -167,6 +167,16 @@ function setFrontSpace(front, id) {
 // Drops what an agent puts before its title (a status glyph or spinner), as the agents list does.
 const clean = (s) => (s ?? "").replace(/^(?:\[ [!.] \] |[✋⏳]\uFE0F?(?=\s)|(?!(?:\p{Emoji}\uFE0F|[#*]\u20E3))[^\p{L}\p{N}\p{Ps}\p{Pi}\p{Emoji_Presentation}])+/u, "").trim();
 
+// A short lowercase tab name for a task, like "refund approval", from Haiku through the claude
+// CLI with nothing loaded (no tools, settings, hooks or MCP), so it answers in about two
+// seconds. "" when that fails.
+export async function haikuName(ask) {
+  const prompt = "Give this task a 1-2 word lowercase name. Just the name.\n\n" + ask.slice(0, 1000);
+  // stdin from /dev/null, or claude -p waits 3s for piped input first.
+  const r = await exec("sh", ["-c", 'exec claude -p --model haiku --no-session-persistence --setting-sources "" --strict-mcp-config --tools "" --disable-slash-commands "$1" < /dev/null', "sh", prompt], { cwd: home(), timeout: 30000 });
+  return (r?.code === 0 ? r.stdout : "").trim().split("\n")[0].replace(/[\[\]()"*`]/g, "").replace(/[-_]+/g, " ").trim().slice(0, 40);
+}
+
 // What a tab is called on screen, by the tab bar's rule: a name the person gave stays; a tab
 // Herdr named (unnamed, or after its program) follows its agent's live title.
 function tabLabel(t) {
@@ -1154,10 +1164,41 @@ export default class Notes extends View {
       // Link it in the note, then go to the new tab with its agent ready for typing.
       put(`[${label}](herdr://tab/${tab})`, label, false);
       this.changed(cx);
+      if (!item.name && ask) this.nameTab(tab, ask, cx);
       run("tab.select", { id: tab });
       if (made.terminal) run("pane.focus", { terminal: made.terminal });
       cx.notify();
     });
+  }
+
+  // An unnamed new tab: Haiku names it from the line it was started from, a few words, and the
+  // tab and its links in the note take that name.
+  nameTab(tab, ask, cx) {
+    cx.spawn(async (cx) => {
+      const name = await haikuName(ask).catch(() => "");
+      if (!name) return;
+      run("tab.rename", { id: tab, name });
+      rememberTitle(tab, name);
+      this.relink(tab, name, cx);
+    });
+  }
+
+  // Points the note's links to a tab at a new name, keeping the caret where it was.
+  relink(tab, name, cx) {
+    const old = new RegExp(`\\[[^\\]\\n]*\\]\\(herdr://tab/${tab}\\)`, "g");
+    let hit = false;
+    for (const b of this.blocks) {
+      const st = this.states.get(b.id);
+      const md = st ? this.read(st) : b.text;
+      if (!md.includes(`(herdr://tab/${tab})`)) continue;
+      hit = true;
+      const next = md.replace(old, `[${name}](herdr://tab/${tab})`);
+      b.text = next;
+      if (!st) continue;
+      const at = b.id === this.focusId ? st.selected_range().start : null;
+      this.fill(st, next, at == null ? null : at > md.search(old) ? at + next.length - md.length : at);
+    }
+    if (hit) this.changed(cx);
   }
 
   // A closed tab's chip, clicked: starts its agent again on the session it had, in a new tab

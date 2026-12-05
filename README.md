@@ -14,8 +14,9 @@ also replaces Herdr's Spaces and Agents lists with one list of every space and i
   `file:///…` addresses show as links. A click opens them in the Mac's default app.
 - **`@` mentions.** Type `@` to link a tab or space, or start a new agent tab (any of your
   installed agents or `keys.json` launchers) with the rest of the line as its first message.
-  `@name` names the tab; pick New tab straight after `@` to leave it unnamed, and the tab
-  shows the agent's own title for its work (Claude Code writes one as it starts).
+  `@name` names the tab; pick New tab straight after `@` and Haiku gives it a short lowercase
+  name from the line (through `claude -p`, about two seconds after it starts), in the tab and
+  the note.
 - **Follow-ups.** Cmd-Shift-Enter sends a line to the agent linked on it, or on the item it's
   nested under, so you can ask the session already on a task without leaving the note.
 - **Agents edit alongside you.** When the file changes while you type, both sets of changes are

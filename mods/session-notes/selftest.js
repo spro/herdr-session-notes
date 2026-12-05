@@ -6,6 +6,7 @@
 import { appHome, notify, readTextFile, writeTextFile, spaces } from "herdr";
 import * as fs from "fs/promises";
 import { block, parse } from "./blocks.js";
+import { haikuName } from "./main.js";
 
 const DIR = () => `${appHome()}/data/session-notes-test`;
 const wait = (cx, ms) => new Promise((done) => cx.timer.after(ms, () => done()));
@@ -208,6 +209,17 @@ export async function selftest(view, cx) {
       brief.startsWith("fix the redirect after 3DS") && brief.includes("Section: Checkout revamp › Payments")
       && brief.includes("Part of: Support Apple Pay") && brief.includes("- happens only on Safari")
       && !brief.includes("refunds"), brief);
+
+    // An unnamed new tab gets a few words from Haiku, and its links in the note take them.
+    const named = await haikuName("fix the redirect after 3DS on Safari").catch((e) => `error: ${e}`);
+    check("Haiku names a tab in a few lowercase words", /^[\p{Ll}\p{N}][\p{Ll}\p{N} ']*$/u.test(named) && named.split(" ").length <= 4, named);
+    view.blocks = parse("- [ ] fix it [Claude Code](herdr://tab/tbSELFTEST) and more\n");
+    view.syncFields();
+    view.focusBlock(0, view.blocks[0].text.length, cx);
+    await wait(cx, 50);
+    view.relink("tbSELFTEST", "Safari Redirect Fix", cx);
+    check("a named tab's links take its name, caret kept at the end", view.body.includes("[Safari Redirect Fix](herdr://tab/tbSELFTEST) and more")
+      && st().selected_range().start === st().value().length, { body: view.body, caret: st().selected_range(), len: st().value().length });
 
     // Dated notes: + Note starts today's note and offers this one's open to-dos; moving them
     // leaves the ticked ones and a line saying where they went; an older note stays open for its space.
