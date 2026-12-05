@@ -56,7 +56,7 @@ function spans(md, caret = -1) {
 // Which kind of token a token's text is.
 function markOf(text) {
   if (text.startsWith("[")) return /\]\(herdr:/.test(text) ? "link" : "url";
-  if (text.startsWith("http")) return "url";
+  if (/^(?:https?|file):/.test(text)) return "url";
   if (text.startsWith("`")) return "code";
   if (text.startsWith("**") || text.startsWith("__")) return "bold";
   if (text.startsWith("~~")) return "strike";
@@ -825,7 +825,8 @@ export default class Notes extends View {
       if (kind === "bold" || kind === "italic" || kind === "strike" || kind === "url") {
         const span = Math.max(1, s.range.end - s.range.start);
         const tw = [...(s.token.label ?? "")].reduce((sum, ch) => sum + charWidth(ch, size, mono), 0) * (kind === "bold" ? 1.06 : 1);
-        for (let k = s.range.start; k < s.range.end && k < v.length; k++) w[k] = tw / span;
+        const cw = kind === "url" ? Math.min(width, tw) : tw;
+        for (let k = s.range.start; k < s.range.end && k < v.length; k++) w[k] = cw / span;
         continue;
       }
       if (kind === "code") {
@@ -1346,9 +1347,11 @@ export default class Notes extends View {
           .child(ctx.token.label ?? ""));
     }
     if (kind === "url") {
+      // Never wider than its line: a long address shortens with "…".
       return div().h(ctx.line_height).flex().items_center().cursor_pointer().text_size(size).text_color(t.accent)
+        .max_w(Math.max(60, ctx.available_width - 2)).min_w(0).overflow_hidden()
         .when(ctx.selected, (el) => el.bg(t.selection ?? t.hover))
-        .child(div().font_family(TEXT_FONT).underline().child(ctx.token.label ?? ""));
+        .child(div().min_w(0).truncate().font_family(TEXT_FONT).underline().child(ctx.token.label ?? ""));
     }
     if (kind === "code") {
       return div().h(Math.max(16, ctx.line_height - 3)).px(5).flex().items_center().rounded(4)
@@ -1422,7 +1425,6 @@ export default class Notes extends View {
             const failed = (body) => notify({ title: "Couldn't open the file", body: String(body).trim().slice(0, 200), level: "error" });
             exec("open", [url]).then((r) => r.code && failed(r.stderr || url), (err) => failed(err?.message ?? err));
           } else if (url) cx.open_url(url);
-          else if (url) cx.open_url(url);
         }))
       : div().flex_1().h(size * 1.5);
     const mark = this.marker(t, b, i, number);
