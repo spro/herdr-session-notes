@@ -440,11 +440,21 @@ export default class Notes extends View {
           if (this.source) { this.conflict = text; cx.notify(); } else this.mergeIn(text, cx);
           continue;
         }
-        this.setText(text);
+        this.takeFile(text);
         this.source?.set_value(this.body);
         cx.notify();
       }
     });
+  }
+
+  // The file changed with no edits of ours pending: take its text but keep the blocks (and their
+  // fields) that didn't change. Remaking every field collapses the note for a frame, which threw
+  // the scroll back to the top on every agent edit.
+  takeFile(text) {
+    this.disk = text;
+    ({ front: this.front, body: this.body } = splitFront(text));
+    this.blocks = merge3(this.blocks, this.blocks, parse(this.body), blockKey).items;
+    this.syncFields();
   }
 
   // No note for this space yet: watch the notes folder until one claims it.
