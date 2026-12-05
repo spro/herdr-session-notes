@@ -493,7 +493,7 @@ export default class Notes extends View {
   field(b) {
     let st = this.states.get(b.id);
     if (st) return st;
-    st = TextareaState.new({ value: "", placeholder: PLACEHOLDER[b.type] ?? "" });
+    st = TextareaState.new({ value: "", placeholder: this.hint(b) });
     st.set_auto_grow(1, 40);
     this.fill(st, b.text);
     st.on("change", (_e, cx) => this.typed(b.id, cx));
@@ -531,10 +531,20 @@ export default class Notes extends View {
     return out + c.text.slice(at);
   }
 
+  // An empty paragraph only hints at the shortcuts on the last line, not on blank lines between others.
+  hint(b) { return b.type === "p" && this.blocks.at(-1) !== b ? "" : PLACEHOLDER[b.type] ?? ""; }
+
   // Makes fields for the blocks that will draw; drops fields of blocks that are gone.
   syncFields() {
     const live = new Set();
-    for (const b of this.blocks) if (TEXT.has(b.type) || b.type === "raw") { this.field(b); live.add(b.id); }
+    for (const b of this.blocks) {
+      if (!(TEXT.has(b.type) || b.type === "raw")) continue;
+      // A field's hint is fixed when it's made: remake a blank one whose hint should change.
+      const st = this.states.get(b.id);
+      if (st && b.type === "p" && !b.text && this.focusId !== b.id && st.hint !== this.hint(b)) { st.release(); this.states.delete(b.id); }
+      this.field(b).hint = this.hint(b);
+      live.add(b.id);
+    }
     for (const [id, st] of this.states) if (!live.has(id)) { st.release(); this.states.delete(id); this.widths.delete(id); }
   }
 
