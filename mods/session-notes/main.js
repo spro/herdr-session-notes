@@ -1417,7 +1417,12 @@ export default class Notes extends View {
           if (m?.[1] === "tab" && !resolve("tab", m[2])) return this.resumeTab(m[2], cx);
           if (m) return open(m[1], m[2]);
           const url = urlOf(e.token.text);
-          if (url) cx.open_url(url);
+          // open_url takes only http(s), so file links go to macOS's `open`.
+          if (url?.startsWith("file:")) {
+            const failed = (body) => notify({ title: "Couldn't open the file", body: String(body).trim().slice(0, 200), level: "error" });
+            exec("open", [url]).then((r) => r.code && failed(r.stderr || url), (err) => failed(err?.message ?? err));
+          } else if (url) cx.open_url(url);
+          else if (url) cx.open_url(url);
         }))
       : div().flex_1().h(size * 1.5);
     const mark = this.marker(t, b, i, number);
