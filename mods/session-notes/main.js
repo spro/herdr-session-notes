@@ -10,7 +10,7 @@ import {
 } from "herdr";
 import * as fs from "fs/promises";
 import { dump, selftest } from "./selftest.js";
-import { parse, serialize, shortcut, block, blockKey, merge3, takeOpen, LIST, TEXT } from "./blocks.js";
+import { parse, serialize, shortcut, block, blockKey, merge3, takeOpen, takeKept, LIST, TEXT } from "./blocks.js";
 
 const ROOT = () => `${home()}/notes/herdr`;
 const FRONT = /^---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/;
@@ -546,8 +546,9 @@ export default class Notes extends View {
     return space.name;
   }
 
-  // + Note: a new note dated today, beside the space's last one (or in its repo's folder). When
-  // the last one has open to-dos, a bar offers to move them over.
+  // + Note: a new note dated today, beside the space's last one (or in its repo's folder), starting
+  // with copies of the last one's #keep lines. When the last one has open to-dos, a bar offers to
+  // move them over.
   create(space, cx) {
     this.dates = false;
     cx.spawn(async (cx) => {
@@ -559,7 +560,11 @@ export default class Notes extends View {
         await exec("mkdir", ["-p", dir]);
         let path = `${dir}/${slug(space.name)}-${today()}.md`;
         for (let n = 2; (await readTextFile(path).catch(() => null)) != null; n++) path = `${dir}/${slug(space.name)}-${today()}-${n}.md`;
-        await writeTextFile(path, `---\nherdr-space: ${space.id}\n---\n# ${dayLabel(today())}\n`, null);
+        const kept = last ? takeKept(parse(splitFront((await readTextFile(last.path).catch(() => null)) ?? "").body)) : [];
+        // Kept lines go under the date, or above it when they bring their own heading.
+        const date = block("h1", dayLabel(today()));
+        const top = /^h\d$/.test(kept[0]?.type) ? [...kept, date] : [date, ...kept];
+        await writeTextFile(path, `---\nherdr-space: ${space.id}\n---\n` + serialize(top), null);
         this.chosen.delete(space.id);
         await this.scan();
         await this.load(path);

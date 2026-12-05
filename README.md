@@ -28,6 +28,8 @@ also replaces Herdr's Spaces and Agents lists with one list of every space and i
   keeps its ticked ones and says where the rest went. Click the date in the header for the
   space's other notes, newest first, with how many to-dos each still has open. An older note
   you open stays open for that space until you press + Note or restart; Today/Newest goes back.
+  Tag a line `#keep` (or a heading, for its whole section) and each new note starts with a copy
+  of it, handy for links you want every day.
 - **Sessions sidebar** (the `session-notes-sidebar` layout): each space with its tabs under it,
   their live status and for how long, in place of Herdr's Spaces and Agents lists. Click to go
   there; "N need you" goes to the next waiting tab. The chevron on a space hides its tabs

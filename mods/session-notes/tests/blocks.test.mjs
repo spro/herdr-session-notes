@@ -1,7 +1,7 @@
 // Markdown <-> blocks round trips and the three-way merge, outside the app: node --test tests/
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { parse, serialize, shortcut, block, blockKey, merge3, takeOpen } from "../blocks.js";
+import { parse, serialize, shortcut, block, blockKey, merge3, takeOpen, takeKept } from "../blocks.js";
 
 const round = (md) => serialize(parse(md));
 const shape = (md) => parse(md).map((b) => [b.type, b.indent, b.text, ...(b.type === "todo" ? [b.checked] : [])]);
@@ -129,4 +129,15 @@ test("a note with no open to-dos moves nothing and gains no line", () => {
   const { kept, moved } = takeOpen(parse("# A\n\n- [x] done\n- plain\n"), "moved");
   assert.equal(moved.length, 0);
   assert.equal(serialize(kept), "# A\n\n- [x] done\n- plain\n");
+});
+
+test("#keep lines and sections are copied, open #keep to-dos don't move", () => {
+  const md = [
+    "# Wed, Dec 3", "", "- Links #keep", "  - [PR](https://x)", "- other", "",
+    "## Standing #keep", "", "- a", "- [ ] b", "", "## Notes", "", "- [ ] daily check #keep", "- [ ] open", "",
+  ].join("\n");
+  assert.equal(serialize(takeKept(parse(md))), [
+    "- Links #keep", "  - [PR](https://x)", "", "## Standing #keep", "", "- a", "- [ ] b", "", "- [ ] daily check #keep", "",
+  ].join("\n"));
+  assert.deepEqual(takeOpen(parse(md), "moved").moved.map((b) => b.text), ["open"]);
 });

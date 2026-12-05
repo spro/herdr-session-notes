@@ -168,10 +168,11 @@ export function merge3(base, mine, theirs, key = (x) => x) {
 // was, the note that stays gets a line saying where they went (`note`).
 export function takeOpen(blocks, note) {
   const kept = [], moved = [];
+  const keep = new Set(keptRanges(blocks).flatMap(([i, j]) => Array.from({ length: j - i }, (_, n) => i + n)));
   let told = false;
   for (let i = 0; i < blocks.length; i++) {
     const b = blocks[i];
-    if (b.type !== "todo" || b.checked) { kept.push(b); continue; }
+    if (b.type !== "todo" || b.checked || keep.has(i)) { kept.push(b); continue; }
     let j = i + 1;
     while (j < blocks.length && (blocks[j].indent ?? 0) > (b.indent ?? 0) && LIST.has(blocks[j].type)) j++;
     const base = b.indent ?? 0;
@@ -180,4 +181,30 @@ export function takeOpen(blocks, note) {
     i = j - 1;
   }
   return { kept, moved };
+}
+
+// Lines tagged #keep carry over to each new day's note (and stay out of the open to-dos that
+// move): each tagged block with the list items indented under it, or a tagged heading's whole
+// section. Returns [start, end) index ranges.
+function keptRanges(blocks) {
+  const out = [];
+  const level = (b) => (/^h\d$/.test(b.type) ? Number(b.type[1]) : 0);
+  for (let i = 0; i < blocks.length; i++) {
+    const b = blocks[i];
+    if (!TEXT.has(b.type) || !/(^|\s)#keep\b/i.test(b.text)) continue;
+    let j = i + 1;
+    if (level(b)) while (j < blocks.length && !(level(blocks[j]) && level(blocks[j]) <= level(b))) j++;
+    else while (j < blocks.length && (blocks[j].indent ?? 0) > (b.indent ?? 0) && LIST.has(blocks[j].type)) j++;
+    out.push([i, j]);
+    i = j - 1;
+  }
+  return out;
+}
+
+// Copies of the #keep lines for a new note, re-indented from 0.
+export function takeKept(blocks) {
+  return keptRanges(blocks).flatMap(([i, j]) => {
+    const base = blocks[i].indent ?? 0;
+    return blocks.slice(i, j).map((x) => ({ ...x, id: block(x.type).id, indent: Math.max(0, (x.indent ?? 0) - base) }));
+  });
 }
