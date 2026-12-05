@@ -6,7 +6,7 @@ import { View, div, svg, image } from "gpui-kit";
 import { h_flex, v_flex, EditorState, Editor, TextView, TextareaState, Textarea, ScrollHandle } from "gpui-base";
 import {
   spaces, agents, panes, focused, theme, settings, run, exec, home, appHome, checking, knownAgents, notify,
-  readTextFile, writeTextFile, watchFolder, window, nextCommand, props, openOverlay, shared, layout,
+  readTextFile, writeTextFile, watchFolder, window, nextCommand, props, openOverlay, shared, setShared, layout,
 } from "herdr";
 import * as fs from "fs/promises";
 import { dump, selftest } from "./selftest.js";
@@ -141,6 +141,15 @@ function rememberAgentUse(argv) {
     uses[argv.join(" ")] = Date.now();
     localStorage.setItem("agentUses", JSON.stringify(uses));
   } catch {}
+}
+
+const HEAT_MS = 2 * 3600000;
+
+// Blends two #rrggbb colors: k = 0 gives a, 1 gives b. (Anything else: b.)
+function mix(a, b, k) {
+  if (!/^#[0-9a-f]{6}/i.test(a ?? "") || !/^#[0-9a-f]{6}/i.test(b ?? "")) return b;
+  const ch = (c, i) => parseInt(c.slice(i, i + 2), 16);
+  return "#" + [1, 3, 5].map((i) => Math.round(ch(a, i) + (ch(b, i) - ch(a, i)) * k).toString(16).padStart(2, "0")).join("");
 }
 
 function ago(ms) {
@@ -1673,10 +1682,14 @@ export default class Notes extends View {
           .child(s.status ? this.statusIcon(t, s.status, 8) : div().size(9).rounded(3).bg(fill(s)))));
     }
     const mac = window()?.platform === "macos" && !window()?.fullscreen;
+    const collapsed = new Set(shared("sessions.collapsed") ?? []);
     const rows = [];
     for (const s of all) {
-      rows.push(this.spaceRow(t, s, fill(s)));
-      for (const tab of s.tabs) if (!tab.settled || tab.status === "blocked" || tab.active) rows.push(this.tabRow(t, s, tab));
+      const shown = s.tabs.filter((tab) => !tab.settled || tab.status === "blocked" || tab.active);
+      // A collapsed space still shows the tabs waiting on you.
+      const open = collapsed.has(s.id) ? shown.filter((tab) => tab.status === "blocked") : shown;
+      rows.push(this.spaceRow(t, s, fill(s), shown.length > 0 ? collapsed.has(s.id) : null));
+      for (const tab of open) rows.push(this.tabRow(t, s, tab));
     }
     return v_flex().size_full().min_h(0).text_size(13)
       .on_window_mouse_move((e, cx) => { if (e.pressed_button !== "left" && this.press) { this.press = null; cx.notify(); } })
@@ -1702,7 +1715,8 @@ export default class Notes extends View {
         .children(rows));
   }
 
-  spaceRow(t, s, color) {
+  // folded: true/false for a space with tabs to fold away (its chevron), null for one without.
+  spaceRow(t, s, color, folded) {
     const p = this.press;
     const from = p ? spaces().findIndex((x) => x.id === p.id) : -1, here = spaces().findIndex((x) => x.id === s.id);
     return h_flex().id(`sessions-space-${s.id}`).relative().h(30).px(8).gap(9).items_center().rounded(6).cursor_pointer()
@@ -1721,9 +1735,20 @@ export default class Notes extends View {
         cx.notify();
       })
       .on_mouse_down("right", () => this.spaceMenu(s))
+      .child(this.heatBar(t, Math.max(0, ...s.tabs.map((x) => x.changed_at ?? 0))))
       .child(h_flex().w(15).flex_none().items_center().justify_center().child(div().size(9).rounded(3).bg(color)))
       .child(div().flex_initial().min_w(0).truncate().font_semibold().text_color(s.active ? t.foreground : t.muted).child(s.name))
-      .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(s.branch ?? ""));
+      .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(s.branch ?? ""))
+      .when(folded !== null, (el) => el.child(h_flex().id(`sessions-fold-${s.id}`).size(18).flex_none().items_center().justify_center().rounded(4)
+        .text_color(t.dim).hover((x) => x.bg(t.hover).text_color(t.foreground)).tooltip(folded ? "Show tabs" : "Hide tabs")
+        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+        .on_click((_e, cx) => { cx.stop_propagation(); this.toggleFold(s.id); cx.notify(); })
+        .child(svg(`mods/workspace-chrome/chevron-${folded ? "right" : "down"}.svg`).size(12).flex_none())));
+  }
+
+  toggleFold(id) {
+    const list = shared("sessions.collapsed") ?? [];
+    setShared("sessions.collapsed", list.includes(id) ? list.filter((x) => x !== id) : [...list, id]);
   }
 
   tabRow(t, s, tab) {
@@ -1731,15 +1756,29 @@ export default class Notes extends View {
     const since = (a?.status === tab.status && a?.since) || (tab.status === "working" && tab.working_since) || null;
     const on = s.active && tab.active;
     const blocked = tab.status === "blocked";
-    return h_flex().id(`sessions-tab-${tab.id}`).h(28).pl(32).pr(8).gap(8).items_center().rounded(6).cursor_pointer()
+    return h_flex().id(`sessions-tab-${tab.id}`).relative().h(28).pl(32).pr(8).gap(8).items_center().rounded(6).cursor_pointer()
       .when(on, (el) => el.bg(t.hover))
       .when(!on, (el) => el.hover((x) => x.bg(t.hover)))
       .when(blocked && !on, (el) => el.bg(alpha(t.blocked, "14")))
       .on_click(() => open("tab", tab.id))
+      .child(this.heatBar(t, tab.changed_at))
       .child(a ? this.programIcon(t, a.program, 14) : svg("mods/workspace-chrome/terminal.svg").size(14).flex_none().text_color(t.dim))
       .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(on ? t.foreground : t.muted).child(tabLabel(tab)))
       .when(Boolean(since), (el) => el.child(div().flex_none().text_size(11).text_color(blocked ? t.blocked : t.dim).child(ago(since))))
       .when(Boolean(tab.status), (el) => el.child(this.statusIcon(t, tab.status, 7)));
+  }
+
+  // How recently a row last changed: a bar on its left edge, so the sessions with the latest
+  // updates stand out. Red when it just changed, yellow by about 15 minutes, then fading to gray
+  // and gone at HEAT_MS. Heat falls on a log scale (each doubling of age cools it the same),
+  // so the last few minutes stand apart and an hour-old change still shows.
+  // (The sidebar re-renders every 30s, which cools it.)
+  heatBar(t, at) {
+    const age = at ? Math.max(60000, Date.now() - at) : Infinity;
+    if (age >= HEAT_MS) return div().absolute();
+    const heat = 1 - Math.log(age / 60000) / Math.log(HEAT_MS / 60000);
+    const color = heat > 0.5 ? mix(t.ansi3, t.ansi1, (heat - 0.5) * 2) : mix(t.dim, t.ansi3, heat * 2);
+    return div().absolute().left(1).top(7).bottom(7).w(3).rounded(2).bg(color).opacity(0.4 + 0.6 * heat);
   }
 
   // Herdr's own right-click menu for a space (rename, color, close…), from the sheet-side mod.

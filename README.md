@@ -30,8 +30,10 @@ also replaces Herdr's Spaces and Agents lists with one list of every space and i
   you open stays open for that space until you press + Note or restart; Today/Newest goes back.
 - **Sessions sidebar** (the `session-notes-sidebar` layout): each space with its tabs under it,
   their live status and for how long, in place of Herdr's Spaces and Agents lists. Click to go
-  there; "N need you" goes to the next waiting tab. It keeps Herdr's + button, right-click space
-  menu and drag to reorder.
+  there; "N need you" goes to the next waiting tab. The chevron on a space hides its tabs
+  (except ones waiting on you), and stays that way across restarts. A bar on the left of each
+  tab and space shows how recently it changed, red when just now, then yellow,
+  then fading to gray over 2 hours. It keeps Herdr's + button, right-click space menu and drag to reorder.
 - Notes are plain files in `~/notes/herdr/<repo>/`, tied to their space by front matter
   (`herdr-space: <id>`), so agents can read and write them too.
 
