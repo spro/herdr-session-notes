@@ -16,10 +16,11 @@ const ROOT = () => `${home()}/notes/herdr`;
 const FRONT = /^---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/;
 const CODE = /`([^`\n]+)`/g;
 const LINK = /\[([^\]\n]*)\]\((herdr:\/\/(tab|space|terminal)\/([^)\s]+))\)/g;
-// A web or file link, [label](https://…) or [label](file:///…), or a bare https:// or file:// address
-// (not its trailing punctuation). A click opens it with the Mac's default app for it.
-const WEB = /\[([^\]\n]*)\]\(((?:https?|file):\/\/[^)\s]+)\)|(?<![\w<])((?:https?|file):\/\/[^\s<>()\]]*[^\s<>()\].,;:!?'"])/g;
-const urlOf = (text) => /\(((?:https?|file):\/\/[^)\s]+)\)$/.exec(text)?.[1] ?? (/^(?:https?|file):\/\//.test(text) ? text : null);
+// A web or file link, [label](https://…), [label](file:///…) or [label](~/…), or a bare https://,
+// file:// or ~/ address (not its trailing punctuation). A click opens it with the Mac's default app for it.
+const ADDR = String.raw`(?:(?:https?|file):\/\/|~\/)`;
+const WEB = new RegExp(String.raw`\[([^\]\n]*)\]\((${ADDR}[^)\s]+)\)|(?<![\w<~])(${ADDR}[^\s<>()\]]*[^\s<>()\].,;:!?'"])`, "g");
+const urlOf = (text) => new RegExp(String.raw`\((${ADDR}[^)\s]+)\)$`).exec(text)?.[1] ?? (new RegExp("^" + ADDR).test(text) ? text : null);
 const STATUS_WORD = { blocked: "needs you", working: "working", done: "done", idle: "idle" };
 // Note text uses the system font: herdr's bundled UI font has no bold or italic faces.
 const TEXT_FONT = ".SystemUIFont";
@@ -57,7 +58,7 @@ function spans(md, caret = -1) {
 // Which kind of token a token's text is.
 function markOf(text) {
   if (text.startsWith("[")) return /\]\(herdr:/.test(text) ? "link" : "url";
-  if (/^(?:https?|file):/.test(text)) return "url";
+  if (/^(?:https?|file):|^~\//.test(text)) return "url";
   if (text.startsWith("`")) return "code";
   if (text.startsWith("**") || text.startsWith("__")) return "bold";
   if (text.startsWith("~~")) return "strike";
@@ -1632,9 +1633,9 @@ export default class Notes extends View {
           // A closed tab starts its agent again, resuming its session.
           if (m?.[1] === "tab" && !resolve("tab", m[2])) return this.resumeTab(m[2], cx);
           if (m) return open(m[1], m[2]);
-          const url = urlOf(e.token.text);
+          const url = urlOf(e.token.text)?.replace(/^~\//, home() + "/");
           // open_url takes only http(s), so file links go to macOS's `open`.
-          if (url?.startsWith("file:")) {
+          if (url && !/^https?:/.test(url)) {
             const failed = (body) => notify({ title: "Couldn't open the file", body: String(body).trim().slice(0, 200), level: "error" });
             exec("open", [url]).then((r) => r.code && failed(r.stderr || url), (err) => failed(err?.message ?? err));
           } else if (url) cx.open_url(url);
