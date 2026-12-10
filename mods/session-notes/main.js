@@ -642,7 +642,7 @@ export default class Notes extends View {
   field(b) {
     let st = this.states.get(b.id);
     if (st) return st;
-    st = TextareaState.new({ value: "", placeholder: this.hint(b) });
+    st = TextareaState.new({ value: "" });
     st.set_auto_grow(1, 40);
     this.fill(st, b.text);
     st.on("change", (_e, cx) => this.typed(b.id, cx));
@@ -686,18 +686,20 @@ export default class Notes extends View {
     return out + c.text.slice(at);
   }
 
-  // An empty paragraph only hints at the shortcuts on the last line, not on blank lines between others.
-  hint(b) { return b.type === "p" && this.blocks.at(-1) !== b ? "" : PLACEHOLDER[b.type] ?? ""; }
+  // The hint drawn on an empty block: a paragraph shows the shortcuts only on the line you're on
+  // (the last line when none is), so a run of blank lines doesn't repeat it.
+  hint(b, st) {
+    if (st.value()) return "";
+    if (b.type !== "p") return PLACEHOLDER[b.type] ?? "";
+    return this.focusId === b.id || (!this.focusId && this.blocks.at(-1) === b) ? PLACEHOLDER.p : "";
+  }
 
   // Makes fields for the blocks that will draw; drops fields of blocks that are gone.
   syncFields() {
     const live = new Set();
     for (const b of this.blocks) {
       if (!(TEXT.has(b.type) || b.type === "raw")) continue;
-      // A field's hint is fixed when it's made: remake a blank one whose hint should change.
-      const st = this.states.get(b.id);
-      if (st && b.type === "p" && !b.text && this.focusId !== b.id && st.hint !== this.hint(b)) { st.release(); this.states.delete(b.id); }
-      this.field(b).hint = this.hint(b);
+      this.field(b);
       live.add(b.id);
     }
     for (const [id, st] of this.states) if (!live.has(id)) { st.release(); this.states.delete(id); this.widths.delete(id); }
@@ -1613,8 +1615,9 @@ export default class Notes extends View {
     const heading = /^h\d$/.test(b.type);
     const mono = b.type === "code" || b.type === "raw";
     const color = b.type === "todo" && b.checked ? t.dim : b.type === "quote" ? t.muted : t.foreground;
+    const hint = st ? this.hint(b, st) : "";
     const field = st
-      ? div().id(`f-${b.id}`).flex_1().min_w(0)
+      ? div().id(`f-${b.id}`).relative().flex_1().min_w(0)
         // Wrapping needs a width: turn it on once the field has one, and again when it changes.
         .on_size_change((size, cx) => {
           if (this.widths.get(b.id) === size.width) return;
@@ -1623,6 +1626,9 @@ export default class Notes extends View {
           st.set_soft_wrap(true);
           cx.notify();
         })
+        // Drawn under the field (which is see-through), so clicks still reach it.
+        .when(Boolean(hint), (el) => el.child(div().absolute().top(0).left(0).truncate().text_size(size).text_color(t.dim)
+          .when(heading, (x) => x.font_semibold()).font_family(mono ? settings().font_family : TEXT_FONT).child(hint)))
         .child(Textarea.new(st).w_full().text_size(size).text_color(color)
         .border_0().bg(alpha(t.background, "00")).p(0)
         .when(heading, (el) => el.font_semibold())

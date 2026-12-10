@@ -70,6 +70,11 @@ export async function selftest(view, cx) {
     await key("enter"); await key("enter");
     check("Enter on an empty item leaves the list", view.blocks.at(-1).type === "p", view.blocks.at(-1));
 
+    await key("enter"); await key("enter");
+    const hints = view.blocks.slice(-3).map((b) => Boolean(view.hint(b, view.states.get(b.id))));
+    check("only the line you're on shows the empty-line hint", hints.join() === "false,false,true", hints);
+    await key("backspace"); await key("backspace");
+
     await type("[] task");
     await key("check");
     check("'[] ' makes a to-do, Cmd-Enter ticks it", body().includes("- [x] task"), body());
