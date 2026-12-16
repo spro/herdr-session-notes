@@ -524,20 +524,13 @@ def cmd_history(undo=False):
         print(f"restored {last} (version {version(read(path))}); the replaced text is kept as -undo")
 
 
-RULE = """This herdr space has a session note: a markdown file the person keeps beside you in the
-Herdr app's notes panel, with live links to agent tabs like yours. Use `session-note` for it:
-
-- `session-note mine`: the parts that mention your tab (items, the sub-items under them, and
-  sections whose heading links you), from all of the space's notes (one per day). Read it when
-  you start, and when it's mentioned to you. `session-note show` prints the newest note.
-- When you finish something listed there, tick it: `session-note check "<text of the to-do>"`.
-- Record what the person would want to see later (a decision, a finding, a blocker, a new
-  question) under the related item: `session-note add "- <finding>" --under "<text of the item>"`.
-  New items: `session-note add "- [ ] <item>"` (your tab's link is added for you).
-- Keep edits small and about your work. Edit other parts only when asked or clearly yours.
-  Never rewrite the note; `replace OLD NEW` is for a precise fix. Edits are refused if the note
-  changed since you read it (pass --version from show/mine): read it again and retry.
-  Every edit is saved to history first, and `session-note undo` restores the last copy."""
+RULE = """You’re in the Herdr app. Use session-note for notes and herdr-app for app commands.
+The herdr CLI skill and HERDR_ENV check apply only to the terminal multiplexer.
+- Run session-note mine at startup and when notes are mentioned. If the sandbox blocks
+  terminal labels, retry outside it. Use session-note show for the newest note.
+- Keep edits scoped to your work. Use session-note check "<task>" when done and
+  session-note add "- <finding>" --under "<task>" for decisions, findings or blockers.
+- Pass --version from mine or show with each edit. Reread and retry on conflicts."""
 
 
 def cmd_rule():

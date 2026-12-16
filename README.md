@@ -37,7 +37,8 @@ also replaces Herdr's Spaces and Agents lists with one list of every space and i
   there; "N need you" goes to the next waiting tab. The chevron on a space hides its tabs
   (except ones waiting on you), and stays that way across restarts. A bar on the left of each
   tab shows how recently it changed, red when just now, then yellow, then fading to gray over
-  2 hours. Drag a tab onto another space’s name or tabs on the same machine to
+  2 hours. Drag a tab onto another tab in the same space to reorder it. A line shows
+  where it will land. Drag a tab onto another space’s name or tabs on the same machine to
   move it there with all its panes. The destination expands. Moving the last tab closes the
   empty space and leaves its notes on disk. Drag a space by its name to reorder it.
   Herdr's + button and right-click space menu still work.

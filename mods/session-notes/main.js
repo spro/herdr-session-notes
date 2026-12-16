@@ -306,7 +306,7 @@ export default class Notes extends View {
     // The sessions sidebar (the session-notes-sidebar layout puts this mod there with part: "sessions").
     if (props()?.part === "sessions") {
       this.part = "sessions";
-      this.press = null;     // sidebar drag: { id: source space, over, tab?, machine? }
+      this.press = null;     // sidebar drag: { id: source space, over, tab?, overTab?, machine? }
       this.sideScroll = ScrollHandle.new();
       this.usage = [];
       if (!checking()) this.refreshUsage(cx);
@@ -1905,6 +1905,9 @@ export default class Notes extends View {
       .when(s.active, (el) => el.bg(t.selected ?? t.raised))
       .when(!s.active, (el) => el.hover((x) => x.bg(t.hover)))
       .on_mouse_down("left", () => { this.press = { id: s.id, over: s.id }; })
+      .on_mouse_move((_e, cx) => {
+        if (this.press?.overTab) { this.press.overTab = null; cx.notify(); }
+      })
       .on_mouse_down("right", () => this.spaceMenu(s))
       .child(h_flex().w(15).flex_none().items_center().justify_center().child(div().size(9).rounded(3).bg(color)))
       .child(div().flex_initial().min_w(0).truncate().font_semibold().text_color(s.active ? t.foreground : t.muted).child(s.name))
@@ -1921,17 +1924,42 @@ export default class Notes extends View {
     setShared("sessions.collapsed", list.includes(id) ? list.filter((x) => x !== id) : [...list, id]);
   }
 
+  // tab.move takes the final one-based position, including tabs hidden in the sidebar.
+  tabDrop(s, tab) {
+    const p = this.press;
+    if (!p?.tab || p.id !== s.id || p.tab === tab.id) return null;
+    const from = s.tabs.findIndex((x) => x.id === p.tab);
+    const to = s.tabs.findIndex((x) => x.id === tab.id);
+    return from < 0 || to < 0 ? null : { index: to + 1, below: from < to };
+  }
+
   tabRow(t, s, tab) {
     const a = agents().filter((x) => x.tab === tab.id).sort((x, y) => (y.status === "working") - (x.status === "working"))[0];
     const since = (a?.status === tab.status && a?.since) || (tab.status === "working" && tab.working_since) || null;
     const on = s.active && tab.active;
     const blocked = tab.status === "blocked";
+    const p = this.press;
+    const drop = p?.over === s.id && p.overTab === tab.id && this.tabDrop(s, tab);
     return h_flex().id(`sessions-tab-${tab.id}`).relative().h(28).pl(32).pr(8).gap(8).items_center().rounded(6).cursor_pointer()
       .when(on, (el) => el.bg(t.hover))
       .when(!on, (el) => el.hover((x) => x.bg(t.hover)))
       .when(blocked && !on, (el) => el.bg(alpha(t.blocked, "14")))
-      .when(this.press?.tab === tab.id && this.press.over !== s.id, (el) => el.opacity(0.5))
+      .when(p?.tab === tab.id && (p.over !== s.id || (p.overTab && p.overTab !== tab.id)), (el) => el.opacity(0.5))
+      .when(Boolean(drop), (el) => el.child(div().absolute().left(24).right(0).h(2).bg(t.accent)
+        .when(drop.below, (x) => x.bottom(0)).when(!drop.below, (x) => x.top(0))))
       .on_mouse_down("left", () => { this.press = { id: s.id, over: s.id, tab: tab.id, machine: s.machine }; })
+      .on_mouse_move((_e, cx) => {
+        const p = this.press;
+        if (p?.tab && p.id === s.id && p.overTab !== tab.id) { p.overTab = tab.id; cx.notify(); }
+      })
+      .on_mouse_up("left", (_e, cx) => {
+        const target = this.tabDrop(s, tab);
+        if (!target) return; // The group handles moves between spaces.
+        const id = this.press.tab;
+        this.press = null;
+        run("tab.move", { id, index: target.index });
+        cx.notify();
+      })
       .on_click(() => open("tab", tab.id))
       .child(this.heatBar(t, tab.changed_at))
       .child(a ? this.programIcon(t, a.program, 14) : svg("mods/workspace-chrome/terminal.svg").size(14).flex_none().text_color(t.dim))
