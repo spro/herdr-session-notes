@@ -22,7 +22,9 @@ also replaces Herdr's Spaces and Agents lists with one list of every space and i
   nested under, so you can ask the session already on a task without leaving the note.
 - **Agents edit alongside you.** When the file changes while you type, both sets of changes are
   merged block by block and saved; where you and the agent changed the same lines, yours stay
-  and the lines the agent added follow them. (Source mode still asks which to keep.)
+  and the lines the agent added follow them. Source mode still asks which to keep. If saving
+  fails, use **Retry**. If you switch spaces first, return to the note to resolve the draft
+  before closing or reloading Herdr. The draft stays in memory only.
 - **Dated notes.** **+ Note** starts a note for today (`<space>-<date>.md`). If the last note
   has open to-dos, a bar offers to move them over, with the lines under each; the last note
   keeps its ticked ones and says where the rest went. Click the date in the header for the
@@ -35,9 +37,29 @@ also replaces Herdr's Spaces and Agents lists with one list of every space and i
   there; "N need you" goes to the next waiting tab. The chevron on a space hides its tabs
   (except ones waiting on you), and stays that way across restarts. A bar on the left of each
   tab shows how recently it changed, red when just now, then yellow, then fading to gray over
-  2 hours. It keeps Herdr's + button, right-click space menu and drag to reorder.
+  2 hours. Drag a tab onto another space’s name or tabs on the same machine to
+  move it there with all its panes. The destination expands. Moving the last tab closes the
+  empty space and leaves its notes on disk. Drag a space by its name to reorder it.
+  Herdr's + button and right-click space menu still work.
+  The expanded sidebar shows the latest Codex and Claude usage percentages at the bottom. Hover over
+  a limit for its local reset time. Every 30 seconds while visible, Python 3 checks recent
+  local Codex session logs (`$CODEX_HOME/sessions` or `~/.codex/sessions`). Only reported,
+  unexpired limits appear. Figures can lag until the next usage report.
 - Notes are plain files in `~/notes/herdr/<repo>/`, tied to their space by front matter
   (`herdr-space: <id>`), so agents can read and write them too.
+
+## Claude usage in the sidebar
+
+Claude Code can report five-hour and weekly limits through its [status line](https://code.claude.com/docs/en/statusline).
+Copy `scripts/claude-usage.sh` to `~/.claude/herdr-usage.sh` and make it executable. In your
+existing shell status line, after reading the JSON into `input`, add this line (requires `jq`).
+
+```sh
+printf '%s' "$input" | "$HOME/.claude/herdr-usage.sh" 2>/dev/null || true
+```
+
+The helper saves only numeric limit data to `~/.claude/herdr-usage.json` (or under
+`$CLAUDE_CONFIG_DIR`). The sidebar shows Claude once a status update includes limits.
 
 ## Agents and the note
 
@@ -48,6 +70,9 @@ sections that mention its tab, from all of the space's notes), `add --under`, `c
 newest note, so it still finds its to-dos after a new day's note starts; plain `add` writes
 to the newest note. Edits are small patches with a version
 check, and a copy of the note is saved to `~/notes/herdr/.history/` before each one.
+Repeated `undo` commands step back through edits across the space. The CLI retains up to 50
+edits and 50 undo backups per note. Older backups with only a filename are eligible for
+undo when that filename is unique in the space and the saved space ID matches.
 `session-note --rule` prints the instructions for agents; for Claude Code, run it from a
 SessionStart hook, and `session-note context` from a UserPromptSubmit hook to show an agent
 its parts of the note when they change. Codex takes the same two hooks in `~/.codex/hooks.json`
@@ -71,8 +96,8 @@ and Agents lists; `mods/session-notes-tabs` is Herdr's `sheet-tabs` tab bar with
 ## Develop
 
 - `scripts/dev.sh` runs `reload.sh` on every save (needs `entr`).
-- `node --test mods/session-notes/tests/` tests the markdown parser, the merge and moving open
-  to-dos, no app needed.
+- `node --test mods/session-notes/tests/*.mjs` tests the Markdown parser, merges, moving open
+  to-dos and editor saves with simulated file I/O (Node 22+, no app needed).
 - `python3 -m unittest discover scripts/tests` tests `session-note` with dated notes, using
   stand-in `hc` and `herdr-app` commands and a temporary notes folder.
 - `mods/session-notes/tests/realtest.sh` tests it in the running app: a scripted self-test

@@ -297,17 +297,25 @@ async function findSession(tab) {
 
 export default class Notes extends View {
   init(_props, cx) {
+    // Refresh elapsed times in both views while the window is visible.
+    if (!checking()) cx.timer.every(30000, (cx) => {
+      if (window()?.visible === false) return;
+      if (this.part === "sessions") this.refreshUsage(cx);
+      cx.notify();
+    });
     // The sessions sidebar (the session-notes-sidebar layout puts this mod there with part: "sessions").
     if (props()?.part === "sessions") {
       this.part = "sessions";
-      this.press = null;     // the space a mouse press began on, to drag it: { id, over }
+      this.press = null;     // sidebar drag: { id: source space, over, tab?, machine? }
       this.sideScroll = ScrollHandle.new();
-      cx.timer.every(30000, (cx) => { if (window()?.visible !== false) cx.notify(); });
+      this.usage = [];
+      if (!checking()) this.refreshUsage(cx);
       return;
     }
     this.spaceId = null;
     this.index = new Map(); // space id -> its newest note's path
     this.bySpace = new Map(); // space id -> its notes, newest first
+    this.drafts = new Map(); // unsaved text to recover on returning to a space after a failed write
     this.chosen = new Map(); // space id -> an older note you opened, kept until + Note or a restart
     this.notes = [];        // every note: { path, space, dir, date, seq, dated, open, first }
     this.dates = false;     // showing the list of this space's notes
@@ -345,8 +353,6 @@ export default class Notes extends View {
     });
     // Load the @ menu's agents now, so the first @ doesn't wait on them.
     if (!checking()) this.loadAgents(cx);
-    // Working times on session chips; nothing else here needs a clock.
-    cx.timer.every(30000, (cx) => { if (window()?.visible !== false) cx.notify(); });
   }
 
   // ---------- files ----------
@@ -369,9 +375,9 @@ export default class Notes extends View {
           const date = m?.[1] ?? ymd(new Date((await fileTimes(p)).made || Date.now()));
           const open = (body.match(/^\s*[-*+]\s+\[ \]/gm) ?? []).length;
           // Its first line past the title, as plain text, for the date list.
-          const first = body.split("\n").filter((l) => l.trim() && !/^#\s/.test(l))
-            .map((l) => l.replace(/^\s*(#+\s*|[-*+]\s+(\[[ xX]\]\s*)?|\d+[.)]\s+|>\s*)/, "").replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
-              .replace(/(\*\*|__|~~|`)(.+?)\1/g, "$2").replace(/(^|\W)[*_](\S.*?)[*_](?=\W|$)/g, "$1$2").trim())[0] ?? "";
+          const first = (body.match(/^(?!#\s)(?=.*\S).+$/m)?.[0] ?? "")
+            .replace(/^\s*(#+\s*|[-*+]\s+(\[[ xX]\]\s*)?|\d+[.)]\s+|>\s*)/, "").replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
+            .replace(/(\*\*|__|~~|`)(.+?)\1/g, "$2").replace(/(^|\W)[*_](\S.*?)[*_](?=\W|$)/g, "$1$2").trim();
           notes.push({ path: p, dir, space, date, seq: m ? Number(m[2] ?? 1) : 0, dated: Boolean(m), open, first });
         }
       }
@@ -381,7 +387,11 @@ export default class Notes extends View {
     // Each space's notes, newest first; `index` keeps the newest, the one a space opens on.
     this.bySpace = new Map();
     const newest = [...notes].sort((a, b) => b.date.localeCompare(a.date) || b.seq - a.seq || a.path.localeCompare(b.path));
-    for (const n of newest) if (n.space) this.bySpace.set(n.space, [...(this.bySpace.get(n.space) ?? []), n]);
+    for (const n of newest) {
+      if (!n.space) continue;
+      if (!this.bySpace.has(n.space)) this.bySpace.set(n.space, []);
+      this.bySpace.get(n.space).push(n);
+    }
     this.index = new Map([...this.bySpace].map(([id, list]) => [id, list[0].path]));
   }
 
@@ -404,13 +414,23 @@ export default class Notes extends View {
 
   async load(path) {
     this.watch?.cancel();
+    this.saveTask?.cancel();
     this.path = path;
+    this.saveError = null;
     this.source?.release();
     this.source = null;
     this.conflict = null;
     this.dirty = false;
     if (!path) { this.releaseFields(); this.disk = null; this.front = ""; this.body = ""; this.blocks = []; return; }
-    this.setText((await readTextFile(path).catch(() => null)) ?? "");
+    const text = await readTextFile(path).catch(() => null);
+    if (this.path !== path) return;
+    const draft = this.drafts.get(path);
+    this.drafts.delete(path);
+    this.setText(draft ?? text ?? "");
+    if (draft != null && draft !== text) {
+      this.dirty = true;
+      this.conflict = text ?? "";
+    }
   }
 
   // Follows the file while it's open, so an agent's edits show up as they land.
@@ -424,13 +444,16 @@ export default class Notes extends View {
         await this.watch.catch(() => null);
         if (this.path !== path) return;
         const text = await readTextFile(path).catch(() => null);
+        if (this.path !== path) return;
         if (text == null) {
           // Renamed or moved: find the note that claims this space now.
           await this.scan();
+          if (this.path !== path) return;
           const moved = this.index.get(this.spaceId);
           if (moved && moved !== path) {
             const pending = this.dirty ? this.body : null;
             await this.load(moved);
+            if (this.path !== moved) return;
             if (pending != null) { this.body = pending; this.blocks = parse(pending); this.syncFields(); this.dirty = true; this.scheduleSave(cx); }
             this.follow(cx);
             cx.notify();
@@ -438,7 +461,8 @@ export default class Notes extends View {
           }
           continue;
         }
-        if (text === this.disk) continue;
+        if (text === this.disk || (this.writing?.path === path && this.writing.text === text)) continue;
+        if (this.conflict != null) { this.conflict = text; cx.notify(); continue; }
         if (this.dirty) {
           if (this.source) { this.conflict = text; cx.notify(); } else this.mergeIn(text, cx);
           continue;
@@ -479,15 +503,25 @@ export default class Notes extends View {
 
   async save(cx) {
     if (!this.path || !this.dirty || this.conflict != null) return;
-    const text = this.front + this.body;
+    const path = this.path, disk = this.disk, text = this.front + this.body;
+    const writing = this.writing = { path, text };
     try {
-      await writeTextFile(this.path, text, this.disk);
+      await writeTextFile(path, text, disk);
+      // The watcher, a newer edit or a note switch may have won the race.
+      if (this.path !== path || this.disk !== disk) return;
       this.disk = text;
-      this.dirty = false;
-    } catch {
-      const now = (await readTextFile(this.path).catch(() => null)) ?? "";
-      if (this.source) this.conflict = now;
+      this.saveError = null;
+      this.dirty = this.front + this.body !== text;
+      if (this.dirty) this.scheduleSave(cx);
+    } catch (e) {
+      const now = await readTextFile(path).catch(() => null);
+      if (this.path !== path || this.disk !== disk) return;
+      if (now == null || now === disk) {
+        this.saveError = String(e?.message ?? e);
+      } else if (this.source) this.conflict = now;
       else return this.mergeIn(now, cx);
+    } finally {
+      if (this.writing === writing) this.writing = null;
     }
     cx.notify();
   }
@@ -524,14 +558,21 @@ export default class Notes extends View {
     this.spaceId = space?.id ?? null;
     this.dates = false;
     this.offer = null;
-    const pending = this.dirty ? { path: this.path, text: this.front + this.body, disk: this.disk } : null;
+    const target = this.spaceId;
+    this.saveTask?.cancel();
     this.loading = true;
     cx.spawn(async (cx) => {
-      if (pending) await writeTextFile(pending.path, pending.text, pending.disk).catch(() => null);
+      if (this.dirty) await this.save(cx);
+      if (this.spaceId !== target) return;
       try {
         await this.scan();
-        if (this.spaceId !== (space?.id ?? null)) return;
+        if (this.spaceId !== target) return;
+        if (this.dirty && this.path) {
+          this.drafts.set(this.path, this.front + this.body);
+          notify({ title: "Note edits held in memory", body: "Return to the note to resolve unsaved edits before closing Herdr.", level: "warning" });
+        }
         await this.load(space ? this.pathFor(space.id) : null);
+        if (this.spaceId !== target) return;
       } catch (e) { this.error = String(e?.stack ?? e); }
       this.loading = false;
       this.follow(cx);
@@ -557,6 +598,7 @@ export default class Notes extends View {
     cx.spawn(async (cx) => {
       try {
         if (this.dirty) await this.save(cx);
+        if (this.dirty || this.spaceId !== space.id) return;
         await this.scan();
         const last = this.bySpace.get(space.id)?.[0] ?? null;
         const dir = last?.dir ?? `${ROOT()}/${slug(await this.repoName(space))}`;
@@ -568,9 +610,11 @@ export default class Notes extends View {
         const date = block("h1", dayLabel(today()));
         const top = /^h\d$/.test(kept[0]?.type) ? [...kept, date] : [date, ...kept];
         await writeTextFile(path, `---\nherdr-space: ${space.id}\n---\n` + serialize(top), null);
-        this.chosen.delete(space.id);
         await this.scan();
+        if (this.spaceId !== space.id || this.dirty) return;
+        this.chosen.delete(space.id);
         await this.load(path);
+        if (this.path !== path || this.spaceId !== space.id) return;
         this.offer = last?.open > 0 ? { from: last.path, count: last.open, label: noteLabel(last) } : null;
         this.follow(cx);
         this.blocks.push(block("p"));
@@ -585,12 +629,15 @@ export default class Notes extends View {
   openNote(path, cx) {
     this.dates = false;
     this.offer = null;
-    if (path === this.index.get(this.spaceId)) this.chosen.delete(this.spaceId);
-    else this.chosen.set(this.spaceId, path);
     if (path === this.path) return cx.notify();
+    const spaceId = this.spaceId;
     cx.spawn(async (cx) => {
       if (this.dirty) await this.save(cx);
+      if (this.dirty || this.spaceId !== spaceId) return;
+      if (path === this.index.get(spaceId)) this.chosen.delete(spaceId);
+      else this.chosen.set(spaceId, path);
       await this.load(path);
+      if (this.path !== path || this.spaceId !== spaceId) return;
       this.follow(cx);
       cx.notify();
     });
@@ -600,21 +647,31 @@ export default class Notes extends View {
   // note keeps its ticked ones and says where the rest went. Moving, not copying, keeps each to-do
   // in one note, so `session-note check` finds it once.
   moveOpen(cx) {
-    const offer = this.offer;
+    const offer = this.offer, destination = this.path;
     this.offer = null;
     if (!offer) return cx.notify();
     cx.spawn(async (cx) => {
       try {
-        const text = (await readTextFile(offer.from).catch(() => null)) ?? "";
+        const text = await readTextFile(offer.from);
+        if (this.path !== destination || this.source || this.loading) return;
         const { front, body } = splitFront(text);
         const { kept, moved } = takeOpen(parse(body), `Moved the open to-dos to the ${dayLabel(this.noteAt(this.path)?.date ?? today())} note.`);
         if (!moved.length) return cx.notify();
-        await writeTextFile(offer.from, front + serialize(kept), text);
         while (this.blocks.length && this.blocks.at(-1).type === "p" && !this.blocks.at(-1).text.trim()) this.blocks.pop();
         this.blocks.push(block("h2", `From ${offer.label}`), ...moved.map((x) => ({ ...x, id: block(x.type).id })));
         this.changed(cx);
+        // Persist the destination first. A failed write must never erase the only copy.
+        const expected = this.front + this.body;
+        this.saveTask?.cancel();
+        await this.save(cx);
+        if (this.path !== destination || this.disk !== expected) {
+          throw new Error("Could not confirm the new note was saved. The original to-dos are still in the previous note.");
+        }
+        await writeTextFile(offer.from, front + serialize(kept), text);
         await this.scan();
-      } catch (e) { this.error = String(e?.message ?? e); }
+      } catch (e) {
+        notify({ title: "Couldn’t finish moving to-dos", body: String(e?.message ?? e), level: "warning" });
+      }
       cx.notify();
     });
   }
@@ -1716,6 +1773,18 @@ export default class Notes extends View {
   // old + Session list. In place of Herdr's Spaces and Agents lists, so it keeps their + button,
   // right-click menu (sheet-side's) and drag to reorder.
 
+  refreshUsage(cx) {
+    cx.spawn(async (cx) => {
+      let usage = [];
+      try {
+        const r = await exec("python3", [`${appHome()}/mods/session-notes/usage.py`], { timeout: 5000 });
+        if (!r.code) usage = Object.entries(JSON.parse(r.stdout)).filter(([, rows]) => rows.length);
+      } catch {} // Optional: no Python or no local usage data.
+      this.usage = usage;
+      cx.notify();
+    });
+  }
+
   sessionsView(t) {
     const all = spaces();
     const node = (function find(n) { if (n?.id === "sidebar") return n; for (const c of n?.children ?? []) { const f = find(c); if (f) return f; } return null; })(layout());
@@ -1763,19 +1832,27 @@ export default class Notes extends View {
         .overflow_y_scrollbar().track_scroll(this.sideScroll)
         .on_mouse_up("left", (_e, cx) => { this.press = null; cx.notify(); })
         .children(rows)
-        .child(this.dropEnd(t)));
+        .child(this.dropEnd(t)))
+      .when(this.usage.length > 0, (el) => el.child(v_flex().flex_none().mx(14).pb(10).gap(4).text_size(11.5).text_color(t.dim)
+        .child(div().h(1).bg(t.border).mb(4))
+        .children(this.usage.map(([provider, rows]) => v_flex().gap(3)
+          .child(div().font_medium().child(`${provider} usage`))
+          .children(rows.map(({ label, used, reset }) =>
+            h_flex().id(`usage-${provider}-${label}`).items_center().gap(6).tooltip(`Resets ${reset} local time`)
+              .child(div().flex_1().min_w(0).truncate().child(label))
+              .child(div().font_medium().text_color(used >= 90 ? t.blocked : t.foreground).child(`${used}% used`))))))));
   }
 
   // The blank space under the last space: dropping a dragged space there moves it to the end.
   dropEnd(t) {
     const p = this.press;
     return div().id("sessions-drop-end").relative().flex_1().min_h(24)
-      .when(p?.over === "end", (el) => el.child(div().absolute().top(0).left(0).right(0).h(2).bg(t.accent)))
+      .when(!p?.tab && p?.over === "end", (el) => el.child(div().absolute().top(0).left(0).right(0).h(2).bg(t.accent)))
       .on_mouse_move((_e, cx) => { if (this.press && this.press.over !== "end") { this.press.over = "end"; cx.notify(); } })
       .on_mouse_up("left", (_e, cx) => {
         const p = this.press;
         this.press = null;
-        if (p?.over === "end") run("space.move", { id: p.id, index: spaces().length });
+        if (!p?.tab && p?.over === "end") run("space.move", { id: p.id, index: spaces().length });
         cx.notify();
       });
   }
@@ -1783,20 +1860,43 @@ export default class Notes extends View {
   // A space's row and its tabs, as one block to drag: the drop line goes above or below all of it.
   spaceGroup(t, s, rows) {
     const p = this.press;
-    const from = p ? spaces().findIndex((x) => x.id === p.id) : -1, here = spaces().findIndex((x) => x.id === s.id);
+    const movingSpace = p && !p.tab;
+    const over = p && p.over === s.id && p.id !== s.id;
+    const from = movingSpace ? spaces().findIndex((x) => x.id === p.id) : -1;
     return v_flex().id(`sessions-group-${s.id}`).relative().gap(1)
-      .when(p?.id === s.id && p.over !== s.id, (el) => el.opacity(0.5))
-      .when(Boolean(p) && p.over === s.id && p.id !== s.id, (el) => el.child(div().absolute().left(0).right(0).h(2).bg(t.accent)
-        .when(from < here, (x) => x.bottom(0)).when(from > here, (x) => x.top(0))))
+      .when(movingSpace && p.id === s.id && p.over !== s.id, (el) => el.opacity(0.5))
+      .when(over && p.tab && p.machine === s.machine, (el) => el.rounded(6).bg(alpha(t.accent, "30")))
+      .when(over && movingSpace, (el) => el.child(div().absolute().left(0).right(0).h(2).bg(t.accent)
+        .when(from < s.index - 1, (x) => x.bottom(0)).when(from > s.index - 1, (x) => x.top(0))))
       .on_mouse_move((_e, cx) => { if (this.press && this.press.over !== s.id) { this.press.over = s.id; cx.notify(); } })
       .on_mouse_up("left", (_e, cx) => {
         const p = this.press;
         this.press = null;
-        if (p && p.id !== s.id && p.over === s.id) run("space.move", { id: p.id, index: here + 1 });
+        if (p?.tab) {
+          if (p.id !== s.id && p.over === s.id) this.moveTab(p, s, cx);
+        } else if (p && p.id !== s.id && p.over === s.id) run("space.move", { id: p.id, index: s.index });
         else if (p?.id === s.id) run("space.select", { id: s.id });
         cx.notify();
       })
       .children(rows);
+  }
+
+  moveTab(p, target, cx) {
+    if (p.machine !== target.machine) {
+      notify({ title: "Can't move tab", body: "Choose a space on the same machine.", level: "warning" });
+      return;
+    }
+    cx.spawn(async (cx) => {
+      try {
+        const script = `${appHome()}/mods/session-notes/move_tab.py`;
+        const r = await exec("python3", [script, p.id, target.id, p.tab, p.machine ?? ""]);
+        if (r.code !== 0) throw new Error(r.stderr.trim() || "Try dragging again.");
+        if (shared("sessions.collapsed")?.includes(target.id)) this.toggleFold(target.id);
+        cx.notify();
+      } catch (e) {
+        notify({ title: "Tab move issue", body: String(e.message ?? e), level: "warning" });
+      }
+    });
   }
 
   // folded: true/false for a space with tabs to fold away (its chevron), null for one without.
@@ -1830,6 +1930,8 @@ export default class Notes extends View {
       .when(on, (el) => el.bg(t.hover))
       .when(!on, (el) => el.hover((x) => x.bg(t.hover)))
       .when(blocked && !on, (el) => el.bg(alpha(t.blocked, "14")))
+      .when(this.press?.tab === tab.id && this.press.over !== s.id, (el) => el.opacity(0.5))
+      .on_mouse_down("left", () => { this.press = { id: s.id, over: s.id, tab: tab.id, machine: s.machine }; })
       .on_click(() => open("tab", tab.id))
       .child(this.heatBar(t, tab.changed_at))
       .child(a ? this.programIcon(t, a.program, 14) : svg("mods/workspace-chrome/terminal.svg").size(14).flex_none().text_color(t.dim))
@@ -1930,7 +2032,7 @@ export default class Notes extends View {
     const mine = space ? this.bySpace.get(space.id) ?? [] : [];
     const older = Boolean(this.path) && mine.length > 0 && mine[0].path !== this.path;
     const hasToday = mine.some((n) => n.dated && n.date === today());
-    const state = this.conflict != null ? "" : this.dirty ? "Saving…" : "";
+    const state = this.conflict != null ? "" : this.dirty ? (this.saveError ? "Unsaved" : "Saving…") : "";
     const waiting = this.path ? this.waiting() : { count: 0, at: [] };
 
     // Bare (the 0.1.19 layout's panel, like Files and Changes there): no frame of its own, a
@@ -1983,6 +2085,9 @@ export default class Notes extends View {
         else if (this.focusId) this.act(this.focusId, "escape", cx);
       })
       .child(header)
+      .when(Boolean(this.dirty && this.saveError), (el) => el.child(h_flex().px(14).py(8).gap(8)
+        .child(div().flex_1().text_size(11.5).text_color(t.blocked).child(this.saveError))
+        .child(this.button(t, "notes-retry", "Retry", (cx) => this.save(cx)))))
       .when(Boolean(conflictBar), (el) => el.child(conflictBar))
       .when(Boolean(this.offer) && !this.dates && !this.source, (el) => el.child(this.offerBar(t)))
       .child(body);

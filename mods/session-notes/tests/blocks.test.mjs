@@ -1,4 +1,4 @@
-// Markdown <-> blocks round trips and the three-way merge, outside the app: node --test tests/
+// Markdown <-> blocks round trips and the three-way merge, outside the app: node --test tests/*.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { parse, serialize, shortcut, block, blockKey, merge3, takeOpen, takeKept } from "../blocks.js";
@@ -137,7 +137,41 @@ test("#keep lines and sections are copied, open #keep to-dos don't move", () => 
     "## Standing #keep", "", "- a", "- [ ] b", "", "## Notes", "", "- [ ] daily check #keep", "- [ ] open", "",
   ].join("\n");
   assert.equal(serialize(takeKept(parse(md))), [
-    "- Links #keep", "  - [PR](https://x)", "", "## Standing #keep", "", "- a", "- [ ] b", "", "- [ ] daily check #keep", "",
+    "- Links #keep", "  - [PR](https://x)", "", "## Standing #keep", "", "- a", "- [ ] b", "- [ ] daily check #keep", "",
   ].join("\n"));
   assert.deepEqual(takeOpen(parse(md), "moved").moved.map((b) => b.text), ["open"]);
+});
+
+test("heading text ending in a hash survives normalization", () => {
+  assert.equal(round("# C#\n\n## F# ##\n"), "# C#\n\n## F#\n");
+});
+
+test("fenced examples preserve shorter fences and non-closing marker lines", () => {
+  const text = "```js\nlet n = 1;\n```\n````more";
+  for (const fence of ["~~~", "````"]) {
+    const md = fence + "md\n" + text + "\n" + fence + "\n";
+    assert.deepEqual(shape(round(md)), [["code", 0, text]]);
+    assert.equal(parse(round(md))[0].lang, "md");
+  }
+});
+
+test("nested #keep items stay in the original and carry over just once", () => {
+  const blocks = parse("- [ ] parent\n  - link #keep\n    - detail\n  - finding\n\n```\n#keep\n```\n");
+  const { kept, moved } = takeOpen(blocks, "moved");
+  assert.equal(serialize(moved), "- [ ] parent\n  - finding\n");
+  assert.equal(serialize(takeKept(blocks)), "- link #keep\n  - detail\n");
+  assert.equal(serialize(takeKept(kept)), serialize(takeKept(blocks)));
+});
+
+test("merge keeps the same duplicate when either alignment is possible", () => {
+  const mine = parse("- left\n- right\n");
+  const theirs = parse("- right\n- left\n");
+  const { items } = merge3(mine, mine, theirs, blockKey);
+  assert.equal(items[0], mine[1]);
+  assert.equal(items[1], theirs[1]);
+});
+
+test("merge handles long notes with appended lines", () => {
+  const base = Array.from({ length: 20000 }, (_, i) => i);
+  assert.deepEqual(m3(base, base, [...base, "end"]).items, [...base, "end"]);
 });

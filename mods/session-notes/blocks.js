@@ -17,13 +17,14 @@ export function parse(body) {
     const line = lines[i];
     let m;
     if (!line.trim()) continue;
-    if ((m = /^\s*(```|~~~)(.*)$/.exec(line))) {
+    if ((m = /^\s*(`{3,}|~{3,})(.*)$/.exec(line))) {
       const body = [];
-      for (i++; i < lines.length && !lines[i].trimStart().startsWith(m[1]); i++) body.push(lines[i]);
+      const close = new RegExp(`^\\s*${m[1][0]}{${m[1].length},}\\s*$`);
+      for (i++; i < lines.length && !close.test(lines[i]); i++) body.push(lines[i]);
       out.push(block("code", body.join("\n"), { lang: m[2].trim() }));
       continue;
     }
-    if ((m = /^(#{1,6})\s+(.*?)\s*#*\s*$/.exec(line))) { out.push(block(`h${Math.min(3, m[1].length)}`, m[2])); continue; }
+    if ((m = /^(#{1,6})\s+(.*)$/.exec(line))) { out.push(block(`h${Math.min(3, m[1].length)}`, m[2].replace(/\s+#+\s*$/, "").trimEnd())); continue; }
     if (/^\s{0,3}([-*_])(\s*\1){2,}\s*$/.test(line)) { out.push(block("hr")); continue; }
     let item = null;
     if ((m = /^(\s*)[-*+]\s+\[([ xX])\]\s?(.*)$/.exec(line))) item = block("todo", m[3], { checked: m[2] !== " ", indent: indentOf(m[1]) });
@@ -86,7 +87,18 @@ export function serialize(blocks) {
       case "ol": { const n = `${counters[b.indent ?? 0]}. `; md = `${pad}${n}${cont(b.text, pad.length + n.length)}`; break; }
       case "todo": md = `${pad}- [${b.checked ? "x" : " "}] ${cont(b.text, pad.length + 2)}`; break;
       case "quote": md = b.text.split("\n").map((l) => `> ${l}`.trimEnd()).join("\n"); break;
-      case "code": md = "```" + (b.lang ?? "") + "\n" + b.text + "\n```"; break;
+      case "code": {
+        // A literal fence inside a sample must survive the next parse.
+        const marker = b.lang?.includes("`") ? "~" : "`";
+        let width = 3;
+        for (const line of b.text.split("\n")) {
+          const trimmed = line.trim();
+          if (trimmed.length >= width && trimmed[0] === marker && trimmed === marker.repeat(trimmed.length)) width = trimmed.length + 1;
+        }
+        const fence = marker.repeat(width);
+        md = fence + (b.lang ?? "") + "\n" + b.text + "\n" + fence;
+        break;
+      }
       case "hr": md = "---"; break;
       default: md = b.text;
     }
@@ -119,14 +131,35 @@ export const blockKey = (b) => `${b.type}|${b.indent ?? 0}|${b.checked ? 1 : 0}|
 // subsequence, or -1.
 function matchUp(a, b) {
   const n = a.length, m = b.length;
-  const len = Array.from({ length: n + 1 }, () => new Int32Array(m + 1));
-  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) {
-    len[i][j] = a[i] === b[j] ? len[i + 1][j + 1] + 1 : Math.max(len[i + 1][j], len[i][j + 1]);
-  }
   const at = new Array(n).fill(-1);
-  for (let i = 0, j = 0; i < n && j < m;) {
+  let start = 0;
+  while (start < n && start < m && a[start] === b[start]) {
+    at[start] = start;
+    start++;
+  }
+  if (start === n || start === m) return at;
+
+  // Only the next row of lengths is needed. Keep one bit per cell for
+  // backtracking: skip a on ties, as before, to align repeated blocks.
+  const width = m - start;
+  const lengths = new Int32Array(width + 1);
+  const skipA = new Uint8Array(Math.ceil((n - start) * width / 8));
+  for (let i = n - 1; i >= start; i--) {
+    let diagonal = 0;
+    for (let j = width - 1; j >= 0; j--) {
+      const below = lengths[j];
+      if (a[i] === b[start + j]) lengths[j] = diagonal + 1;
+      else if (below >= lengths[j + 1]) {
+        const bit = (i - start) * width + j;
+        skipA[Math.floor(bit / 8)] |= 1 << (bit % 8);
+      } else lengths[j] = lengths[j + 1];
+      diagonal = below;
+    }
+  }
+  for (let i = start, j = start; i < n && j < m;) {
+    const bit = (i - start) * width + j - start;
     if (a[i] === b[j]) at[i++] = j++;
-    else if (len[i + 1][j] >= len[i][j + 1]) i++;
+    else if (skipA[Math.floor(bit / 8)] & (1 << (bit % 8))) i++;
     else j++;
   }
   return at;
@@ -147,6 +180,11 @@ export function merge3(base, mine, theirs, key = (x) => x) {
     let j = i;
     while (j < kb.length && (toM[j] < 0 || toT[j] < 0)) j++;
     const em = j < kb.length ? toM[j] : km.length, et = j < kb.length ? toT[j] : kt.length;
+    if (j < kb.length && i === j && im === em && it === et) {
+      out.push(mine[im++]);
+      i++; it++;
+      continue;
+    }
     const ours = mine.slice(im, em), theirsPart = theirs.slice(it, et);
     if (same(kt, it, et, i, j)) out.push(...ours);
     else if (same(km, im, em, i, j)) out.push(...theirsPart);
@@ -176,8 +214,11 @@ export function takeOpen(blocks, note) {
     let j = i + 1;
     while (j < blocks.length && (blocks[j].indent ?? 0) > (b.indent ?? 0) && LIST.has(blocks[j].type)) j++;
     const base = b.indent ?? 0;
-    moved.push(...blocks.slice(i, j).map((x) => ({ ...x, indent: (x.indent ?? 0) - base })));
     if (!told) { kept.push(block("p", note)); told = true; }
+    for (let k = i; k < j; k++) {
+      if (keep.has(k)) kept.push({ ...blocks[k], indent: blocks[k].indent - base - 1 });
+      else moved.push({ ...blocks[k], indent: blocks[k].indent - base });
+    }
     i = j - 1;
   }
   return { kept, moved };
@@ -191,7 +232,7 @@ function keptRanges(blocks) {
   const level = (b) => (/^h\d$/.test(b.type) ? Number(b.type[1]) : 0);
   for (let i = 0; i < blocks.length; i++) {
     const b = blocks[i];
-    if (!TEXT.has(b.type) || !/(^|\s)#keep\b/i.test(b.text)) continue;
+    if (b.type === "code" || !TEXT.has(b.type) || !/(^|\s)#keep\b/i.test(b.text)) continue;
     let j = i + 1;
     if (level(b)) while (j < blocks.length && !(level(blocks[j]) && level(blocks[j]) <= level(b))) j++;
     else while (j < blocks.length && (blocks[j].indent ?? 0) > (b.indent ?? 0) && LIST.has(blocks[j].type)) j++;

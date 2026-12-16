@@ -105,11 +105,86 @@ class SessionNote(unittest.TestCase):
         self.note("acme-2026-12-01.md", f"# Mon\n\n- [ ] fix rounding {ME}\n")
         self.note("acme-2026-12-04.md", "# Thu\n")
         self.run_("check", "fix rounding")
-        time.sleep(1.1)  # copies are named by the second
         self.run_("add", "- [ ] later")
         self.run_("undo")
         self.assertNotIn("later", self.body("acme-2026-12-04.md"))
         self.assertIn("- [x] fix rounding", self.body("acme-2026-12-01.md"))
+
+    def test_repeated_undo_walks_back_through_rapid_edits(self):
+        name = "acme-2026-12-04.md"
+        self.note(name, "# Original\n")
+        self.run_("add", "one")
+        self.run_("add", "two")
+        self.run_("undo")
+        self.assertEqual(self.body(name), "# Original\n\none\n")
+        self.run_("undo")
+        self.assertEqual(self.body(name), "# Original\n")
+        self.assertNotEqual(self.run_("undo", ok=False).returncode, 0)
+        self.assertEqual(self.run_("history").stdout.count("-undo.md"), 2)
+
+    def test_history_distinguishes_notes_with_the_same_filename(self):
+        name = "acme-2026-12-04.md"
+        self.note(name, "# First\n")
+        os.mkdir(os.path.join(self.dir, "second"))
+        self.note("second/" + name, "# Second\n" + ME + "\n")
+        self.run_("replace", "First", "Updated")
+        self.run_("undo")
+        self.assertEqual(self.body(name), "# First\n")
+        self.assertEqual(self.body("second/" + name), "# Second\n" + ME + "\n")
+
+    def test_legacy_history_excludes_another_space(self):
+        name = "acme-2026-12-04.md"
+        self.note(name, "# Current\n")
+        folder = "../.history/acme-2026-12-04"
+        os.makedirs(os.path.join(self.dir, folder))
+        self.note(folder + "/old.md", "# Before\n")
+        self.note(folder + "/wrong.md", "# Other\n", space="spB")
+        self.assertNotIn("wrong.md", self.run_("history").stdout)
+        self.run_("undo")
+        self.assertEqual(self.body(name), "# Before\n")
+
+    def test_partial_tab_and_terminal_ids_never_match(self):
+        self.note("acme-2026-12-01.md", "- [ ] private [other](herdr://tab/tbME2) [term](herdr://terminal/t10)\n")
+        self.note("acme-2026-12-04.md", "# New\n")
+        self.assertNotIn("private", self.run_("mine").stdout)
+        self.assertNotEqual(self.run_("check", "private", ok=False).returncode, 0)
+
+    def test_stale_edits_preserve_contents_and_history(self):
+        name = "acme-2026-12-04.md"
+        self.note(name, "- [ ] original\n")
+        old = self.run_("show").stdout.split("version ")[1].split(")")[0]
+        self.run_("add", "new", "--version", old)
+        r = self.run_("check", "original", "--version", old, ok=False)
+        self.assertEqual(r.returncode, 2)
+        self.assertEqual(self.body(name), "- [ ] original\n\nnew\n")
+        self.assertEqual(len(self.run_("history").stdout.splitlines()), 1)
+
+    def test_failed_add_under_does_not_create_a_note(self):
+        r = self.run_("add", "detail", "--under", "missing", ok=False)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertNotEqual(self.run_("path", ok=False).returncode, 0)
+
+    def test_concurrent_edits_with_one_version_have_one_winner(self):
+        name = "acme-2026-12-04.md"
+        self.note(name, "# Original\n")
+        version = self.run_("show").stdout.split("version ")[1].split(")")[0]
+        workers = [subprocess.Popen([SCRIPT, "add", f"change {i}", "--version", version],
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=self.env)
+                   for i in range(5)]
+        for worker in workers:
+            worker.communicate(timeout=10)
+        self.assertEqual(sorted(w.returncode for w in workers), [0, 2, 2, 2, 2])
+        self.assertEqual(self.body(name).count("change"), 1)
+        self.assertEqual(len(self.run_("history").stdout.splitlines()), 1)
+
+    def test_missing_option_values_report_an_error_without_writing(self):
+        for args in [("check", "todo", "--version"), ("replace", "a", "b", "--version"),
+                     ("add", "item", "--under"), ("add", "item", "--version", "")]:
+            with self.subTest(args=args):
+                result = self.run_(*args, ok=False)
+                self.assertIn("needs a value", result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
+        self.assertNotEqual(self.run_("path", ok=False).returncode, 0)
 
 
 if __name__ == "__main__":
