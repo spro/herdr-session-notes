@@ -77,7 +77,16 @@ undo when that filename is unique in the space and the saved space ID matches.
 `session-note --rule` prints the instructions for agents; for Claude Code, run it from a
 SessionStart hook, and `session-note context` from a UserPromptSubmit hook to show an agent
 its parts of the note when they change. Codex takes the same two hooks in `~/.codex/hooks.json`
-(same format as Claude's `hooks` setting); Codex asks you to trust new hooks before it runs them.
+(same format as Claude's `hooks` setting); use `session-note --rule codex` for Codex.
+Codex asks you to trust new hooks before it runs them.
+
+### Session Viz
+
+- Claude's existing `session-note --rule` SessionStart hook now records the session ID from stdin.
+- For Codex, use the above hook or add just `session-note record codex` as a SessionStart command for linking without prompt instructions.
+- For Pi, from this repo run `mkdir -p ~/.pi/agent/extensions && ln -s "$PWD/scripts/session-notes.ts" ~/.pi/agent/extensions/session-notes.ts`, then `/reload`.
+
+With these enabled, sessions started in Herdr append their provider, session ID, space, terminal, tab and time to `~/notes/herdr/.sessions.jsonl`. The file contains no chat text. Reload the mod for editor changes. To-dos carry an HTML comment with a stable ID and previous note dates. New #keep copies get fresh IDs. The editor and CLI retain the first pre-edit copy each day under `.daily` for past recaps. Unlike the 50-copy undo history, these daily copies and the registration log are not automatically pruned. Keep the notes folder private.
 
 ## Install
 

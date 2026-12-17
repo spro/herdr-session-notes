@@ -21,12 +21,13 @@ ANCHOR, TEXT and OLD are looked for in the notes that link this tab and the newe
 newest first; they must match in only one note.
   session-note history           saved copies from before each edit; undo restores the last
   session-note --rule            how agents should use this (prints nothing outside herdr)
+  session-note record PROVIDER [ID]  link a session to this tab (ID defaults to hook stdin)
   session-note context           for a prompt hook: this agent's parts when they changed
 
 Edits take --version V (from show or mine) and are refused if the note changed since.
 Every edit first saves a copy to ~/notes/herdr/.history/. The front matter is never changed.
 """
-import fcntl, hashlib, json, os, re, shutil, subprocess, sys, tempfile, time
+import fcntl, hashlib, json, os, re, shutil, subprocess, sys, tempfile, time, uuid
 from collections import Counter
 from contextlib import contextmanager
 
@@ -209,6 +210,15 @@ def save(path, old, new_body, expected=None):
     if new == old:
         print("unchanged")
         return
+    # Keep the first pre-edit version each day, even after undo history rolls off.
+    daily = os.path.join(ROOT, ".daily", os.path.relpath(path, ROOT))
+    try:
+        os.makedirs(daily, exist_ok=True)
+        modified = int(os.stat(path).st_mtime)
+        with open(os.path.join(daily, time.strftime("%Y-%m-%d.md")), "x", encoding="utf-8") as fh:
+            fh.write(f"<!--herdr-modified:{modified}-->\n" + old)
+    except OSError:
+        pass  # Existing snapshot or unavailable history storage.
     with history_lock():
         replace_file(path, old, new.encode())
     print(f"saved; version {version(new)}")
@@ -443,6 +453,11 @@ def cmd_add(args):
     _, body = split(old)
     lines = body.rstrip("\n").split("\n") if body.strip() else []
     new = text.rstrip("\n").split("\n")
+    if not under and not nolink and LIST.match(new[0]) and f"herdr://tab/{who['tab']}" not in new[0]:
+        new[0] = f"{new[0]} — {link(who)}"
+    for i, line in enumerate(new):
+        if re.match(r"^\s*[-*+]\s+\[[ xX]\]", line) and "<!--herdr-task:" not in line:
+            new[i] += f" <!--herdr-task:{uuid.uuid4().hex}-->"
     if under:
         at = anchor_line(lines, under)
         end = block_end(lines, at)
@@ -453,8 +468,6 @@ def cmd_add(args):
             new = [pad + l.lstrip() if l.strip() else l for l in new]
         lines[end:end] = new
     else:
-        if not nolink and LIST.match(new[0]) and f"herdr://tab/{who['tab']}" not in new[0]:
-            new[0] = f"{new[0]} — {link(who)}"
         if lines and lines[-1].strip() and not (LIST.match(lines[-1]) and LIST.match(new[0])):
             lines.append("")
         lines.extend(new)
@@ -533,10 +546,31 @@ The herdr CLI skill and HERDR_ENV check apply only to the terminal multiplexer.
 - Pass --version from mine or show with each edit. Reread and retry on conflicts."""
 
 
-def cmd_rule():
+def record(who, provider, sid=None):
+    """SessionStart supplies a JSON object on stdin; Pi passes its ID directly."""
+    if not who or not who.get("tab") or provider not in ("claude", "codex", "pi"):
+        return
+    try:
+        if not sid:
+            if sys.stdin.isatty():
+                return
+            payload = json.load(sys.stdin)
+            sid = payload.get("session_id")
+        if not isinstance(sid, str) or not sid:
+            return
+        os.makedirs(ROOT, exist_ok=True)
+        entry = {**who, "provider": provider, "id": sid, "at": time.time()}
+        with open(os.path.join(ROOT, ".sessions.jsonl"), "a", encoding="utf-8") as f:
+            f.write(json.dumps(entry) + "\n")
+    except (ValueError, AttributeError, OSError):
+        pass  # Recording must never prevent the agent from starting.
+
+
+def cmd_rule(provider="claude"):
     who = me()
     if not who:
         return
+    record(who, provider)
     path = find_note(who["space"])
     print(RULE)
     print(f"\nYour tab links as {link(who)}. Note: {path or 'none yet (add creates it)'}")
@@ -574,7 +608,8 @@ def main():
         print(__doc__.strip())
         return
     c, rest = a[0], a[1:]
-    if c == "--rule": return cmd_rule()
+    if c == "--rule": return cmd_rule(*rest)
+    if c == "record" and rest: return record(me(), *rest)
     if c == "context": return cmd_context()
     if c == "path":
         _, path = need_note(); print(path); return

@@ -6,7 +6,7 @@ import { View, div, svg, image } from "gpui-kit";
 import { h_flex, v_flex, EditorState, Editor, TextView, TextareaState, Textarea, ScrollHandle } from "gpui-base";
 import {
   spaces, agents, panes, focused, theme, settings, run, exec, home, appHome, checking, knownAgents, notify,
-  readTextFile, writeTextFile, watchFolder, window, nextCommand, props, openOverlay, shared, setShared, layout,
+  readTextFile, writeTextFile as writeFile, watchFolder, window, nextCommand, props, openOverlay, shared, setShared, layout,
 } from "herdr";
 import * as fs from "fs/promises";
 import { dump, selftest } from "./selftest.js";
@@ -163,6 +163,25 @@ function ago(ms) {
   if (m < 60) return `${m}m`;
   const h = Math.floor(m / 60);
   return h < 48 ? `${h}h` : `${Math.floor(h / 24)}d`;
+}
+
+// First pre-edit copy of each day. The CLI uses the same create-only path.
+const savedDays = new Map();
+async function writeTextFile(path, text, previous) {
+  const day = today();
+  if (previous != null && savedDays.get(path) !== day && path.startsWith(ROOT() + "/")) {
+    const dir = ROOT() + "/.daily" + path.slice(ROOT().length);
+    const copy = `${dir}/${day}.md`;
+    try {
+      if (await readTextFile(copy).catch(() => null) == null) {
+        await exec("mkdir", ["-p", dir]);
+        const { changed } = await fileTimes(path);
+        if (changed) await writeFile(copy, `<!--herdr-modified:${Math.floor(changed / 1000)}-->\n` + previous, null);
+      }
+      savedDays.set(path, day);
+    } catch { /* Snapshot failure must not prevent editing. */ }
+  }
+  return writeFile(path, text, previous);
 }
 
 function splitFront(text) {
@@ -375,7 +394,7 @@ export default class Notes extends View {
           const date = m?.[1] ?? ymd(new Date((await fileTimes(p)).made || Date.now()));
           const open = (body.match(/^\s*[-*+]\s+\[ \]/gm) ?? []).length;
           // Its first line past the title, as plain text, for the date list.
-          const first = (body.match(/^(?!#\s)(?=.*\S).+$/m)?.[0] ?? "")
+          const first = (body.match(/^(?!#\s)(?=.*\S).+$/m)?.[0] ?? "").replace(/ <!--herdr-task:[^>]+-->$/, "")
             .replace(/^\s*(#+\s*|[-*+]\s+(\[[ xX]\]\s*)?|\d+[.)]\s+|>\s*)/, "").replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
             .replace(/(\*\*|__|~~|`)(.+?)\1/g, "$2").replace(/(^|\W)[*_](\S.*?)[*_](?=\W|$)/g, "$1$2").trim();
           notes.push({ path: p, dir, space, date, seq: m ? Number(m[2] ?? 1) : 0, dated: Boolean(m), open, first });
@@ -547,6 +566,12 @@ export default class Notes extends View {
   // The blocks changed: write them back to markdown and save soon.
   changed(cx) {
     this.syncFields();
+    const seen = new Set();
+    for (const b of this.blocks) {
+      if (b.type !== "todo") continue;
+      if (!b.task || seen.has(b.task)) b.task = Date.now().toString(36) + "-" + Math.random().toString(36).slice(2);
+      seen.add(b.task);
+    }
     this.body = serialize(this.blocks);
     this.dirty = true;
     this.scheduleSave(cx);
@@ -657,6 +682,10 @@ export default class Notes extends View {
         const { front, body } = splitFront(text);
         const { kept, moved } = takeOpen(parse(body), `Moved the open to-dos to the ${dayLabel(this.noteAt(this.path)?.date ?? today())} note.`);
         if (!moved.length) return cx.notify();
+        const origin = this.noteAt(offer.from)?.date ?? DATED.exec(offer.from)?.[1];
+        for (const b of moved) {
+          if (origin && b.type === "todo") b.from = [...(b.from ?? []), origin];
+        }
         while (this.blocks.length && this.blocks.at(-1).type === "p" && !this.blocks.at(-1).text.trim()) this.blocks.pop();
         this.blocks.push(block("h2", `From ${offer.label}`), ...moved.map((x) => ({ ...x, id: block(x.type).id })));
         this.changed(cx);

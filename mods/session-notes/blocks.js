@@ -35,6 +35,13 @@ export function parse(body) {
       const deeper = m[1].replace(/\t/g, "  ").length + 2;
       while (i + 1 < lines.length && lines[i + 1].trim() && !/^\s*([-*+]|\d+[.)])\s/.test(lines[i + 1])
         && lines[i + 1].replace(/\t/g, "  ").search(/\S/) >= deeper) item.text += "\n" + lines[++i].trim();
+      // Keep task identity and carry dates out of the editor text.
+      const tag = item.type === "todo" && / <!--herdr-task:([a-z0-9-]+)((?: \d{4}-\d{2}-\d{2})*)-->$/.exec(item.text);
+      if (tag) {
+        item.task = tag[1];
+        item.from = tag[2].trim().split(" ").filter(Boolean);
+        item.text = item.text.slice(0, tag.index);
+      }
       out.push(item);
       continue;
     }
@@ -102,6 +109,7 @@ export function serialize(blocks) {
       case "hr": md = "---"; break;
       default: md = b.text;
     }
+    if (b.type === "todo" && b.task) md += ` <!--herdr-task:${[b.task, ...(b.from ?? [])].join(" ")}-->`;
     const tight = prev && LIST.has(prev.type) && LIST.has(b.type);
     out += prev ? (tight ? "\n" : "\n\n") + md : md;
     prev = b;
@@ -246,6 +254,6 @@ function keptRanges(blocks) {
 export function takeKept(blocks) {
   return keptRanges(blocks).flatMap(([i, j]) => {
     const base = blocks[i].indent ?? 0;
-    return blocks.slice(i, j).map((x) => ({ ...x, id: block(x.type).id, indent: Math.max(0, (x.indent ?? 0) - base) }));
+    return blocks.slice(i, j).map(({ task, from, ...x }) => ({ ...x, id: block(x.type).id, indent: Math.max(0, (x.indent ?? 0) - base) }));
   });
 }
