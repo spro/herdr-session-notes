@@ -10,7 +10,7 @@ import {
 } from "herdr";
 import * as fs from "fs/promises";
 import { dump, selftest } from "./selftest.js";
-import { parse, serialize, shortcut, block, blockKey, merge3, takeOpen, takeKept, sectionEnd, foldedAway, LIST, TEXT } from "./blocks.js";
+import { parse, serialize, checkMark, shortcut, block, blockKey, merge3, takeOpen, takeKept, sectionEnd, foldedAway, LIST, TEXT } from "./blocks.js";
 
 const ROOT = () => `${home()}/notes/herdr`;
 const FRONT = /^---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/;
@@ -394,10 +394,10 @@ export default class Notes extends View {
           // a dated note from the same day.
           const m = DATED.exec(e.name);
           const date = m?.[1] ?? ymd(new Date((await fileTimes(p)).made || Date.now()));
-          const open = (body.match(/^\s*[-*+]\s+\[ \]/gm) ?? []).length;
+          const open = (body.match(/^\s*[-*+]\s+\[[ ?]\]/gm) ?? []).length;
           // Its first line past the title, as plain text, for the date list.
           const first = (body.match(/^(?!#\s)(?=.*\S).+$/m)?.[0] ?? "").replace(/ <!--herdr-task:[^>]+-->$/, "")
-            .replace(/^\s*(#+\s*|[-*+]\s+(\[[ xX]\]\s*)?|\d+[.)]\s+|>\s*)/, "").replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
+            .replace(/^\s*(#+\s*|[-*+]\s+(\[[ xX?]\]\s*)?|\d+[.)]\s+|>\s*)/, "").replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
             .replace(/(\*\*|__|~~|`)(.+?)\1/g, "$2").replace(/(^|\W)[*_](\S.*?)[*_](?=\W|$)/g, "$1$2").trim();
           notes.push({ path: p, dir, space, date, seq: m ? Number(m[2] ?? 1) : 0, dated: Boolean(m), open, first });
         }
@@ -1495,7 +1495,7 @@ export default class Notes extends View {
       }
       for (let k = i + 1; k < blocks.length && LIST.has(blocks[k].type) && (blocks[k].indent ?? 0) > (b.indent ?? 0); k++) {
         const c = blocks[k];
-        children.push(`${"  ".repeat((c.indent ?? 0) - (b.indent ?? 0) - 1)}- ${c.type === "todo" ? `[${c.checked ? "x" : " "}] ` : ""}${text(c)}`);
+        children.push(`${"  ".repeat((c.indent ?? 0) - (b.indent ?? 0) - 1)}- ${c.type === "todo" ? `[${checkMark(c)}] ` : ""}${text(c)}`);
       }
     }
     // Sessions linked on this line, its parents and its children (not the new one, which isn't made yet).
@@ -1515,7 +1515,7 @@ export default class Notes extends View {
     if (parents.length) out.push(`Part of: ${parents.join(" › ")}`);
     if (children.length) out.push("Under it:", ...children);
     if (related.length) out.push(`Related sessions: ${related.join(", ")}`);
-    out.push("", "The note links this line to your tab: `session-note mine` shows it and `session-note show` the whole note. Keep where it stands and what's next short and current with `session-note status`, and tick it with `session-note check` when it's done.");
+    out.push("", "The note links this line to your tab: `session-note mine` shows it and `session-note show` the whole note. Keep where it stands and what's next short and current with `session-note status`, and mark it ready for me with `session-note check` when it's done.");
     return out.join("\n");
   }
 
@@ -1592,6 +1592,7 @@ export default class Notes extends View {
 
   toggle(b, cx) {
     b.checked = !b.checked;
+    b.ready = false;
     this.changed(cx);
   }
 
@@ -1752,7 +1753,8 @@ export default class Notes extends View {
       .child(child);
     if (b.type === "ul") return box(div().size(5).rounded(3).bg(t.foreground));
     if (b.type === "ol") return box(div().text_size(SIZE.ol).text_color(t.muted).child(`${number}.`));
-    if (b.type === "todo") return box(this.checkbox(t, Boolean(b.checked), 15).id(`check-${b.id}`).cursor_pointer()
+    if (b.type === "todo") return box(this.checkbox(t, Boolean(b.checked), 15, b.ready).id(`check-${b.id}`).cursor_pointer()
+      .when(Boolean(b.ready), (el) => el.tooltip("Ready for you to check"))
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_click((_e, cx) => { cx.stop_propagation(); this.toggle(b, cx); }));
     return null;
@@ -2141,9 +2143,11 @@ export default class Notes extends View {
       .child(`Move ${count} to-do${count === 1 ? "" : "s"}`);
   }
 
-  checkbox(t, checked, size) {
+  checkbox(t, checked, size, ready = false) {
     return div().size(size).flex_none().rounded(4).flex().items_center().justify_center()
-      .border(1.5).border_color(checked ? t.accent : t.input).when(checked, (el) => el.bg(t.accent)
+      .border(1.5).border_color(checked || ready ? t.accent : t.input)
+      .when(ready && !checked, (el) => el.child(div().text_size(size - 4).font_bold().text_color(t.accent).child("?")))
+      .when(checked, (el) => el.bg(t.accent)
         .child(div().text_size(size - 4).font_bold().text_color(t.accent_foreground).child("✓")));
   }
 

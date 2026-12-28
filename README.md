@@ -10,6 +10,8 @@ also replaces Herdr's Spaces and Agents lists with one list of every space and i
 - **Folding.** The chevron at the right of a heading (or Cmd-Enter on it) hides everything down to the next
   heading at its level or above. Folds are remembered per note, not written to the file;
   `#keep` sections stay folded in the next note.
+- **Ready to check.** When an agent finishes a to-do it marks it `[?]`, not done. Click the `?` box
+  (or Cmd-Enter) to tick it off, and click again to reopen it. It counts as open until you do.
 - **Session chips.** `[label](herdr://tab/<id>)` links show as chips with the tab's live name,
   its program icon and status ("working 12m", "needs you", "done", "idle"). Click to open.
   The header counts the linked sessions that need you; click it to go to the next one.
@@ -72,7 +74,8 @@ The helper saves only numeric limit data to `~/.claude/herdr-usage.json` (or und
 the notes for the space its terminal is in: `show` (the newest note), `mine` (the items and
 sections that mention its tab, from all of the space's notes), `status`, `add --under`, `check`,
 `replace`, `undo`. `status` keeps one short `Status:` and `Next:` under a task, replacing the
-last ones, so the note says what's true now and what should happen next. Lines an agent names are looked for in the notes that link its tab and the
+last ones, so the note says what's true now and what should happen next. `check` marks a to-do ready for
+you, and agents are told to add to-dos for new tasks you give them mid-session. Lines an agent names are looked for in the notes that link its tab and the
 newest note, so it still finds its to-dos after a new day's note starts; plain `add` writes
 to the newest note. Edits are small patches with a version
 check, and a copy of the note is saved to `~/notes/herdr/.history/` before each one.

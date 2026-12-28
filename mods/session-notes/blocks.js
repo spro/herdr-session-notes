@@ -27,7 +27,7 @@ export function parse(body) {
     if ((m = /^(#{1,6})\s+(.*)$/.exec(line))) { out.push(block(`h${Math.min(3, m[1].length)}`, m[2].replace(/\s+#+\s*$/, "").trimEnd())); continue; }
     if (/^\s{0,3}([-*_])(\s*\1){2,}\s*$/.test(line)) { out.push(block("hr")); continue; }
     let item = null;
-    if ((m = /^(\s*)[-*+]\s+\[([ xX])\]\s?(.*)$/.exec(line))) item = block("todo", m[3], { checked: m[2] !== " ", indent: indentOf(m[1]) });
+    if ((m = /^(\s*)[-*+]\s+\[([ xX?])\]\s?(.*)$/.exec(line))) item = block("todo", m[3], { checked: /x/i.test(m[2]), ready: m[2] === "?", indent: indentOf(m[1]) });
     else if ((m = /^(\s*)[-*+]\s+(.*)$/.exec(line))) item = block("ul", m[2], { indent: indentOf(m[1]) });
     else if ((m = /^(\s*)\d+[.)]\s+(.*)$/.exec(line))) item = block("ol", m[2], { indent: indentOf(m[1]) });
     if (item) {
@@ -71,6 +71,9 @@ function startsBlock(line) {
   return /^\s*(```|~~~|#{1,6}\s|[-*+]\s|\d+[.)]\s|>|\|)/.test(line);
 }
 
+// A to-do's box: ticked, ready for you to check (an agent says it's done), or open.
+export const checkMark = (b) => (b.checked ? "x" : b.ready ? "?" : " ");
+
 export function serialize(blocks) {
   let out = "";
   let prev = null;
@@ -92,7 +95,7 @@ export function serialize(blocks) {
       case "h3": md = `### ${b.text}`; break;
       case "ul": md = `${pad}- ${cont(b.text, pad.length + 2)}`; break;
       case "ol": { const n = `${counters[b.indent ?? 0]}. `; md = `${pad}${n}${cont(b.text, pad.length + n.length)}`; break; }
-      case "todo": md = `${pad}- [${b.checked ? "x" : " "}] ${cont(b.text, pad.length + 2)}`; break;
+      case "todo": md = `${pad}- [${checkMark(b)}] ${cont(b.text, pad.length + 2)}`; break;
       case "quote": md = b.text.split("\n").map((l) => `> ${l}`.trimEnd()).join("\n"); break;
       case "code": {
         // A literal fence inside a sample must survive the next parse.
@@ -133,7 +136,7 @@ export function shortcut(b, value) {
 }
 
 // What a block says, for telling blocks apart in a merge: two blocks with the same key are the same line.
-export const blockKey = (b) => `${b.type}|${b.indent ?? 0}|${b.checked ? 1 : 0}|${b.lang ?? ""}|${b.text}`;
+export const blockKey = (b) => `${b.type}|${b.indent ?? 0}|${checkMark(b)}|${b.lang ?? ""}|${b.text}`;
 
 // For each item of `a`, the index of the same item in `b` along their longest common
 // subsequence, or -1.

@@ -75,7 +75,7 @@ class SessionNote(unittest.TestCase):
         self.note("acme-2026-12-01.md", f"# Mon\n\n- [ ] fix rounding {ME}\n")
         self.note("acme-2026-12-04.md", "# Thu\n")
         self.run_("check", "fix rounding")
-        self.assertIn("- [x] fix rounding", self.body("acme-2026-12-01.md"))
+        self.assertIn("- [?] fix rounding", self.body("acme-2026-12-01.md"))
 
     def test_check_refuses_text_found_in_two_notes(self):
         self.note("acme-2026-12-01.md", f"# Mon\n\n- [ ] fix rounding {ME}\n")
@@ -84,7 +84,7 @@ class SessionNote(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("2 notes", r.stderr)
         self.run_("check", "fix rounding again")
-        self.assertIn("- [x] fix rounding again", self.body("acme-2026-12-04.md"))
+        self.assertIn("- [?] fix rounding again", self.body("acme-2026-12-04.md"))
 
     def test_lines_in_older_notes_that_dont_link_the_tab_are_left_alone(self):
         self.note("acme-2026-12-01.md", "# Mon\n\n- [ ] someone else's\n")
@@ -117,7 +117,7 @@ class SessionNote(unittest.TestCase):
         self.run_("add", "- [ ] later")
         self.run_("undo")
         self.assertNotIn("later", self.body("acme-2026-12-04.md"))
-        self.assertIn("- [x] fix rounding", self.body("acme-2026-12-01.md"))
+        self.assertIn("- [?] fix rounding", self.body("acme-2026-12-01.md"))
 
     def test_repeated_undo_walks_back_through_rapid_edits(self):
         name = "acme-2026-12-04.md"

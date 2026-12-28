@@ -24,6 +24,11 @@ test("a folded heading hides everything up to the next heading at its level", ()
   assert.deepEqual([...foldedAway(blocks)], [1, 2, 3]);
 });
 
+test("a to-do ready to check keeps its mark and moves with the open ones", () => {
+  assert.equal(round("- [?] a\n- [x] b\n"), "- [?] a\n- [x] b\n");
+  assert.deepEqual(takeOpen(parse("- [?] a\n- [x] b\n"), "moved").moved.map((b) => b.text), ["a"]);
+});
+
 test("blocks parse to the right types, levels and text", () => {
   assert.deepEqual(shape("# H\n- a\n  - b\n\t- c\n- [X] d\n3) e\n"), [
     ["h1", 0, "H"], ["ul", 0, "a"], ["ul", 1, "b"], ["ul", 1, "c"], ["todo", 0, "d", true], ["ol", 0, "e"],

@@ -19,7 +19,8 @@ them and follows edits live. "The note" is the newest one.
                                  append lines at the end of the newest note, or at the end of
                                  the item or section whose line contains ANCHOR; a new
                                  top-level item gets this tab's link unless --no-link
-  session-note check TEXT        tick the to-do containing TEXT (uncheck: untick it)
+  session-note check TEXT        mark the to-do containing TEXT ready for the user to check,
+                                 [?]; they tick it off (uncheck: back to open)
   session-note replace OLD NEW   replace OLD, which must appear exactly once
 ANCHOR, TEXT and OLD are looked for in the notes that link this tab and the newest note,
 newest first; they must match in only one note.
@@ -460,7 +461,7 @@ def cmd_add(args):
     if not under and not nolink and LIST.match(new[0]) and f"herdr://tab/{who['tab']}" not in new[0]:
         new[0] = f"{new[0]} — {link(who)}"
     for i, line in enumerate(new):
-        if re.match(r"^\s*[-*+]\s+\[[ xX]\]", line) and "<!--herdr-task:" not in line:
+        if re.match(r"^\s*[-*+]\s+\[[ xX?]\]", line) and "<!--herdr-task:" not in line:
             new[i] += f" <!--herdr-task:{uuid.uuid4().hex}-->"
     if under:
         at = anchor_line(lines, under)
@@ -514,7 +515,7 @@ def cmd_status(args):
     save(path, old, "\n".join(lines), expected)
 
 
-def cmd_check(args, tick):
+def cmd_check(args, ready):
     expected = option(args, "--version")
     if len(args) != 1 or not args[0]:
         die("check needs one quoted line of text from the to-do")
@@ -522,10 +523,13 @@ def cmd_check(args, tick):
     _, body = split(old)
     lines = body.split("\n")
     i = anchor_line(lines, args[0])
-    m = re.match(r"^(\s*[-*+]\s+)\[([ xX])\]", lines[i])
+    m = re.match(r"^(\s*[-*+]\s+)\[([ xX?])\]", lines[i])
     if not m:
         die("that line isn't a to-do")
-    lines[i] = m.group(1) + ("[x]" if tick else "[ ]") + lines[i][m.end():]
+    if ready and m.group(2) in "xX":
+        print("already ticked off")
+        return
+    lines[i] = m.group(1) + ("[?]" if ready else "[ ]") + lines[i][m.end():]
     save(path, old, "\n".join(lines), expected)
 
 
@@ -588,7 +592,13 @@ The herdr CLI skill and HERDR_ENV check apply only to the terminal multiplexer.
 - Use session-note add "- <text>" --under "<task>" only for something worth keeping after
   the status moves on, like a decision and why. Fix or remove lines of yours that are no
   longer true with session-note replace, rather than adding a correction.
-- Keep edits scoped to your work. Use session-note check "<task>" when done.
+- Use session-note check "<task>" when done. It marks the to-do [?], ready for the user to
+  check, and they tick it off. If they want more done on it, uncheck it while you work.
+- When the user gives you a new task here that isn't in the note, add it yourself with
+  session-note add "- [ ] <task>", which links your tab. Follow-ups go in the status of the
+  task they belong to, and quick questions don't need an item. When you agree on work for
+  later, add that as an open to-do too.
+- Keep edits scoped to your work.
 - Pass --version from mine or show with each edit. Reread and retry on conflicts."""
 
 
