@@ -10,7 +10,7 @@ import {
 } from "herdr";
 import * as fs from "fs/promises";
 import { dump, selftest } from "./selftest.js";
-import { parse, serialize, shortcut, block, blockKey, merge3, takeOpen, takeKept, LIST, TEXT } from "./blocks.js";
+import { parse, serialize, shortcut, block, blockKey, merge3, takeOpen, takeKept, sectionEnd, foldedAway, LIST, TEXT } from "./blocks.js";
 
 const ROOT = () => `${home()}/notes/herdr`;
 const FRONT = /^---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/;
@@ -25,10 +25,12 @@ const STATUS_WORD = { blocked: "needs you", working: "working", done: "done", id
 // Note text uses the system font: herdr's bundled UI font has no bold or italic faces.
 const TEXT_FONT = ".SystemUIFont";
 const SIZE = { h1: 24, h2: 19, h3: 16, p: 14, ul: 14, ol: 14, todo: 14, quote: 14, code: 12.5, raw: 13 };
+const HEAD_PAD = { h1: 14, h2: 10, h3: 10 }; // space above a heading
 const PLACEHOLDER = { p: "Type '#' for a heading, '-' for a list, '[]' for a todo", h1: "Heading 1", h2: "Heading 2", h3: "Heading 3", ul: "List", ol: "List", todo: "To-do", quote: "Quote", code: "Code" };
 
 // A theme color at alpha `a` (hex pair), whether or not it already has one.
 const alpha = (c, a) => (typeof c === "string" && c.startsWith("#") ? c.slice(0, 7) + a : c);
+const foldKey = (b) => `${b.type}|${b.text}`;
 const BLOCK_KEYS = { enter: "enter", "shift-enter": "softbreak", backspace: "backspace", up: "up", down: "down", tab: "tab", "shift-tab": "outdent", escape: "escape", "cmd-enter": "check", "cmd-shift-enter": "send", "cmd-b": "bold", "cmd-i": "italic",
   "shift-up": "selup", "shift-down": "seldown", "cmd-a": "selall", "cmd-c": "copy", "cmd-x": "cut", delete: "backspace" };
 // Inline marks that become tokens, highest priority first: a later kind never overlaps an earlier one.
@@ -338,7 +340,7 @@ export default class Notes extends View {
     this.chosen = new Map(); // space id -> an older note you opened, kept until + Note or a restart
     this.notes = [];        // every note: { path, space, dir, date, seq, dated, open, first }
     this.dates = false;     // showing the list of this space's notes
-    this.offer = null;      // after + Note: { from, count, label } to move open to-dos over
+    this.moveTodos = localStorage.getItem("moveTodos") !== "false"; // + Note brings the last note's open to-dos
     this.path = null;
     this.disk = null;       // the file's text as last read or written
     this.front = "";
@@ -427,8 +429,32 @@ export default class Notes extends View {
     this.disk = text;
     ({ front: this.front, body: this.body } = splitFront(text));
     this.releaseFields();
-    this.blocks = parse(this.body);
+    this.parseBody();
     this.syncFields();
+  }
+
+  // The body's blocks, with the headings you folded in this note still folded.
+  parseBody() {
+    this.blocks = this.withFolds(parse(this.body), this.path);
+  }
+
+  withFolds(blocks, path) {
+    const folded = new Set(this.savedFolds()[path]);
+    for (const b of blocks) if (folded.has(foldKey(b))) b.folded = true;
+    return blocks;
+  }
+
+  savedFolds() {
+    try { return JSON.parse(localStorage.getItem("folds") ?? "{}"); } catch { return {}; }
+  }
+
+  // Folds are remembered by heading text for each note, outside its file, so agents never see them.
+  saveFolds(path = this.path, blocks = this.blocks) {
+    const { [path]: before = [], ...rest } = this.savedFolds();
+    const now = blocks.filter((b) => b.folded).map(foldKey);
+    if (now.join("\n") === before.join("\n")) return;
+    if (now.length) rest[path] = now;
+    try { localStorage.setItem("folds", JSON.stringify(Object.fromEntries(Object.entries(rest).slice(-200)))); } catch {}
   }
 
   async load(path) {
@@ -473,7 +499,7 @@ export default class Notes extends View {
             const pending = this.dirty ? this.body : null;
             await this.load(moved);
             if (this.path !== moved) return;
-            if (pending != null) { this.body = pending; this.blocks = parse(pending); this.syncFields(); this.dirty = true; this.scheduleSave(cx); }
+            if (pending != null) { this.body = pending; this.parseBody(); this.syncFields(); this.dirty = true; this.scheduleSave(cx); }
             this.follow(cx);
             cx.notify();
             return;
@@ -572,6 +598,7 @@ export default class Notes extends View {
       if (!b.task || seen.has(b.task)) b.task = Date.now().toString(36) + "-" + Math.random().toString(36).slice(2);
       seen.add(b.task);
     }
+    this.saveFolds();
     this.body = serialize(this.blocks);
     this.dirty = true;
     this.scheduleSave(cx);
@@ -582,7 +609,6 @@ export default class Notes extends View {
   switchTo(space, cx) {
     this.spaceId = space?.id ?? null;
     this.dates = false;
-    this.offer = null;
     const target = this.spaceId;
     this.saveTask?.cancel();
     this.loading = true;
@@ -616,8 +642,7 @@ export default class Notes extends View {
   }
 
   // + Note: a new note dated today, beside the space's last one (or in its repo's folder), starting
-  // with copies of the last one's #keep lines. When the last one has open to-dos, a bar offers to
-  // move them over.
+  // with copies of the last one's #keep lines, and its open to-dos when the box by + Note is ticked.
   create(space, cx) {
     this.dates = false;
     cx.spawn(async (cx) => {
@@ -630,21 +655,22 @@ export default class Notes extends View {
         await exec("mkdir", ["-p", dir]);
         let path = `${dir}/${slug(space.name)}-${today()}.md`;
         for (let n = 2; (await readTextFile(path).catch(() => null)) != null; n++) path = `${dir}/${slug(space.name)}-${today()}-${n}.md`;
-        const kept = last ? takeKept(parse(splitFront((await readTextFile(last.path).catch(() => null)) ?? "").body)) : [];
+        const kept = last ? takeKept(this.withFolds(parse(splitFront((await readTextFile(last.path).catch(() => null)) ?? "").body), last.path)) : [];
         // Kept lines go under the date, or above it when they bring their own heading.
         const date = block("h1", dayLabel(today()));
         const top = /^h\d$/.test(kept[0]?.type) ? [...kept, date] : [date, ...kept];
         await writeTextFile(path, `---\nherdr-space: ${space.id}\n---\n` + serialize(top), null);
+        this.saveFolds(path, top); // #keep sections you had folded stay folded
         await this.scan();
         if (this.spaceId !== space.id || this.dirty) return;
         this.chosen.delete(space.id);
         await this.load(path);
         if (this.path !== path || this.spaceId !== space.id) return;
-        this.offer = last?.open > 0 ? { from: last.path, count: last.open, label: noteLabel(last) } : null;
         this.follow(cx);
         this.blocks.push(block("p"));
         this.syncFields();
         this.focusBlock(this.blocks.length - 1, 0, cx);
+        if (this.moveTodos && last?.open > 0) await this.moveOpen(last, cx);
       } catch (e) { this.error = String(e?.message ?? e); }
       cx.notify();
     });
@@ -653,7 +679,6 @@ export default class Notes extends View {
   // Opens one of this space's notes. An older one stays open for this space until + Note or a restart.
   openNote(path, cx) {
     this.dates = false;
-    this.offer = null;
     if (path === this.path) return cx.notify();
     const spaceId = this.spaceId;
     cx.spawn(async (cx) => {
@@ -671,38 +696,32 @@ export default class Notes extends View {
   // Moves the last note's open to-dos (and the lines under each) to the end of this one. The last
   // note keeps its ticked ones and says where the rest went. Moving, not copying, keeps each to-do
   // in one note, so `session-note check` finds it once.
-  moveOpen(cx) {
-    const offer = this.offer, destination = this.path;
-    this.offer = null;
-    if (!offer) return cx.notify();
-    cx.spawn(async (cx) => {
-      try {
-        const text = await readTextFile(offer.from);
-        if (this.path !== destination || this.source || this.loading) return;
-        const { front, body } = splitFront(text);
-        const { kept, moved } = takeOpen(parse(body), `Moved the open to-dos to the ${dayLabel(this.noteAt(this.path)?.date ?? today())} note.`);
-        if (!moved.length) return cx.notify();
-        const origin = this.noteAt(offer.from)?.date ?? DATED.exec(offer.from)?.[1];
-        for (const b of moved) {
-          if (origin && b.type === "todo") b.from = [...(b.from ?? []), origin];
-        }
-        while (this.blocks.length && this.blocks.at(-1).type === "p" && !this.blocks.at(-1).text.trim()) this.blocks.pop();
-        this.blocks.push(block("h2", `From ${offer.label}`), ...moved.map((x) => ({ ...x, id: block(x.type).id })));
-        this.changed(cx);
-        // Persist the destination first. A failed write must never erase the only copy.
-        const expected = this.front + this.body;
-        this.saveTask?.cancel();
-        await this.save(cx);
-        if (this.path !== destination || this.disk !== expected) {
-          throw new Error("Could not confirm the new note was saved. The original to-dos are still in the previous note.");
-        }
-        await writeTextFile(offer.from, front + serialize(kept), text);
-        await this.scan();
-      } catch (e) {
-        notify({ title: "Couldn’t finish moving to-dos", body: String(e?.message ?? e), level: "warning" });
+  async moveOpen(last, cx) {
+    const destination = this.path;
+    try {
+      const text = await readTextFile(last.path);
+      if (this.path !== destination || this.source || this.loading) return;
+      const { front, body } = splitFront(text);
+      const { kept, moved } = takeOpen(parse(body), `Moved the open to-dos to the ${dayLabel(this.noteAt(this.path)?.date ?? today())} note.`);
+      if (!moved.length) return;
+      const origin = last.date ?? DATED.exec(last.path)?.[1];
+      for (const b of moved) {
+        if (origin && b.type === "todo") b.from = [...(b.from ?? []), origin];
       }
-      cx.notify();
-    });
+      this.blocks.push(block("h2", `From ${noteLabel(last)}`), ...moved.map((x) => ({ ...x, id: block(x.type).id })));
+      this.changed(cx);
+      // Persist the destination first. A failed write must never erase the only copy.
+      const expected = this.front + this.body;
+      this.saveTask?.cancel();
+      await this.save(cx);
+      if (this.path !== destination || this.disk !== expected) {
+        throw new Error("Could not confirm the new note was saved. The original to-dos are still in the previous note.");
+      }
+      await writeTextFile(last.path, front + serialize(kept), text);
+      await this.scan();
+    } catch (e) {
+      notify({ title: "Couldn’t finish moving to-dos", body: String(e?.message ?? e), level: "warning" });
+    }
   }
 
   // Ties an existing note (say, from a space you closed) to this space.
@@ -798,9 +817,35 @@ export default class Notes extends View {
     this.focusId = null;
   }
 
+  // ---------- folding sections ----------
+
+  toggleSection(b, cx) {
+    b.folded = !b.folded;
+    this.saveFolds();
+    this.mention = this.sel = null;
+    // The keyboard can't stay in a line that's no longer drawn.
+    if (foldedAway(this.blocks).has(this.indexOf(this.focusId))) this.focusBlock(this.indexOf(b.id), null, cx);
+    cx.notify();
+  }
+
+  // Unfolds whatever hides block `i`, so the caret never lands out of sight.
+  reveal(i) {
+    if (!foldedAway(this.blocks).has(i)) return;
+    this.blocks.forEach((b, k) => { if (k < i && b.folded && sectionEnd(this.blocks, k) > i) b.folded = false; });
+    this.saveFolds();
+  }
+
+  // The next block above (-1) or below (1) block `i` that isn't folded away, or -1.
+  nextShown(i, dir) {
+    const hidden = foldedAway(this.blocks);
+    for (let j = i + dir; j >= 0 && j < this.blocks.length; j += dir) if (!hidden.has(j)) return j;
+    return -1;
+  }
+
   focusBlock(i, caret, cx) {
     const b = this.blocks[i];
     if (!b || !(TEXT.has(b.type) || b.type === "raw")) return;
+    this.reveal(i);
     const st = this.field(b);
     st.focus();
     const len = st.value().length;
@@ -820,7 +865,7 @@ export default class Notes extends View {
   // Re-makes a block's field after its type changed (placeholder, size), keeping the caret.
   retype(i, type, text, caret, cx) {
     const b = this.blocks[i];
-    b.type = type; b.text = text;
+    b.type = type; b.text = text; b.folded = false;
     this.states.get(b.id)?.release();
     this.states.delete(b.id);
     this.focusBlock(i, caret, cx);
@@ -906,14 +951,19 @@ export default class Notes extends View {
     return serialize(this.blocks.slice(a, z + 1)).replace(/\n+$/, "");
   }
 
-  selRange() { return [Math.min(this.sel.a, this.sel.h), Math.max(this.sel.a, this.sel.h)]; }
+  // A folded heading at the end brings its hidden section along.
+  selRange() {
+    const lo = Math.min(this.sel.a, this.sel.h), hi = Math.max(this.sel.a, this.sel.h);
+    return [lo, this.blocks[hi]?.folded ? sectionEnd(this.blocks, hi) - 1 : hi];
+  }
 
   select(a, h, cx) {
     h = Math.max(0, Math.min(this.blocks.length - 1, h));
     this.sel = { a, h };
     // Keep the keyboard in a text field inside the range so keys still arrive.
-    const [lo, hi] = this.selRange();
+    const [lo, hi] = this.selRange(), hidden = foldedAway(this.blocks);
     for (let k = h; k >= lo && k <= hi; k += h >= a ? -1 : 1) {
+      if (hidden.has(k)) continue;
       const b = this.blocks[k];
       if (TEXT.has(b.type) || b.type === "raw") { this.states.get(b.id)?.focus(); break; }
     }
@@ -925,13 +975,16 @@ export default class Notes extends View {
     if (action === "selup" || action === "seldown") {
       const dir = action === "selup" ? -1 : 1;
       if (!this.sel) this.select(i, i, cx);
-      else this.select(this.sel.a, this.sel.h + dir, cx);
+      else {
+        const next = this.nextShown(this.sel.h, dir);
+        if (next >= 0) this.select(this.sel.a, next, cx);
+      }
       return true;
     }
     if (action === "selall") {
       const r = st.selected_range(), len = st.value().length;
       if (!this.sel && len > 0 && !(r.start === 0 && r.end === len)) { st.set_selected_range({ start: 0, end: len }); return true; }
-      this.select(0, this.blocks.length - 1, cx);
+      this.select(0, this.nextShown(this.blocks.length, -1), cx);
       return true;
     }
     if (action === "copy" || action === "cut") {
@@ -949,7 +1002,7 @@ export default class Notes extends View {
     if (!this.sel) return false;
     if (action === "backspace" || action === "enter") { if (action === "backspace") this.deleteSelected(cx); else this.clearSel(cx); return true; }
     if (action === "up" || action === "down") {
-      const [lo, hi] = this.selRange(), at = action === "up" ? lo : hi;
+      const at = action === "up" ? Math.min(this.sel.a, this.sel.h) : Math.max(this.sel.a, this.sel.h);
       this.clearSel(cx);
       this.vertical(at, action === "up" ? -1 : 1, cx);
       return true;
@@ -988,7 +1041,8 @@ export default class Notes extends View {
         if (b.type === "code" || b.type === "raw") return st.replace("\n");
         return this.split(id, null, cx);
       case "check":
-        // Cmd-Enter ticks a to-do, as in Notion; on any other text it makes it one.
+        // Cmd-Enter ticks a to-do and folds a heading, as in Notion; on any other text it makes a to-do.
+        if (/^h\d$/.test(b.type)) return this.toggleSection(b, cx);
         if (b.type === "todo") return this.toggle(b, cx);
         if (b.type === "p" || b.type === "ul" || b.type === "ol") return this.retype(i, "todo", this.read(st), st.selected_range().start, cx);
         return;
@@ -1146,7 +1200,7 @@ export default class Notes extends View {
       st.set_selected_range({ start: pos, end: pos });
       return cx.notify();
     }
-    for (let j = i + dir; j >= 0 && j < this.blocks.length; j += dir) {
+    for (let j = this.nextShown(i, dir); j >= 0; j = this.nextShown(j, dir)) {
       const nb = this.blocks[j];
       if (!(TEXT.has(nb.type) || nb.type === "raw")) continue;
       const lay = this.layoutOf(nb, this.field(nb));
@@ -1477,11 +1531,12 @@ export default class Notes extends View {
     let x = 0;
     for (let k = lines[li].start; k < m.start; k++) x += w[k];
     const heading = /^h\d$/.test(b.type);
-    const headPad = b.type === "h1" ? 14 : heading ? 10 : 0;
+    const headPad = HEAD_PAD[b.type] ?? 0;
     const rowH = this.rowH.get(b.id) ?? (SIZE[b.type] ?? 14) * 1.5;
     const lineH = Math.max(14, (rowH - headPad - (heading ? 2 : 0)) / lines.length);
     let lineTop = 12 + headPad + li * lineH;
-    for (let k = 0; k < i; k++) lineTop += (this.rowH.get(this.blocks[k].id) ?? 22) + 4;
+    const hidden = foldedAway(this.blocks);
+    for (let k = 0; k < i; k++) if (!hidden.has(k)) lineTop += (this.rowH.get(this.blocks[k].id) ?? 22) + 4;
     // Below the line, unless that runs past the bottom of the view and there's more room above.
     const menuH = 10 + 22 + (items.length ? items.length * 29 : 30);
     let top = lineTop + lineH + 4;
@@ -1574,7 +1629,7 @@ export default class Notes extends View {
     this.source.release();
     this.source = null;
     this.releaseFields();
-    this.blocks = parse(this.body);
+    this.parseBody();
     this.syncFields();
     cx.notify();
   }
@@ -1614,7 +1669,9 @@ export default class Notes extends View {
     const here = this.indexOf(this.focusId ?? this.lastFocus);
     const i = at.find((k) => k > here) ?? at[0];
     this.dates = false;
-    this.scroll.scroll_to_item(i);
+    this.reveal(i);
+    // Rows folded away aren't drawn, so they don't count.
+    this.scroll.scroll_to_item(i - [...foldedAway(this.blocks)].filter((k) => k < i).length);
     this.focusBlock(i, null, cx);
   }
 
@@ -1679,18 +1736,23 @@ export default class Notes extends View {
           .child(status))));
   }
 
-  // The gutter before a block's text: bullet, number, checkbox. Clicking it puts the caret in the block.
+  // The gutter before a block's text: bullet, number, checkbox, or a heading's fold chevron (in the
+  // page margin, so headings stay lined up with the text). Clicking the rest it puts the caret in the block.
   marker(t, b, i, number) {
     const box = (child) => div().id(`gut-${b.id}`).w(24).h(SIZE[b.type] * 1.5).flex_none().flex().items_center().justify_center()
       .on_mouse_down("left", (_e, cx) => { cx.stop_propagation(); this.focusBlock(i, null, cx); })
       .child(child);
     if (b.type === "ul") return box(div().size(5).rounded(3).bg(t.foreground));
     if (b.type === "ol") return box(div().text_size(SIZE.ol).text_color(t.muted).child(`${number}.`));
-    if (b.type === "todo") return box(div().id(`check-${b.id}`).size(15).rounded(4).cursor_pointer().flex().items_center().justify_center()
-      .border(1.5).border_color(b.checked ? t.accent : t.input).when(Boolean(b.checked), (el) => el.bg(t.accent))
+    if (/^h\d$/.test(b.type)) return div().id(`fold-${b.id}`).absolute().left(-12).top(HEAD_PAD[b.type]).w(14).h(SIZE[b.type] * 1.5)
+      .flex().items_center().justify_center().rounded(4).cursor_pointer()
+      .text_color(t.dim).hover((x) => x.bg(t.hover).text_color(t.foreground)).tooltip(b.folded ? "Show section" : "Hide section")
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-      .on_click((_e, cx) => { cx.stop_propagation(); this.toggle(b, cx); })
-      .when(Boolean(b.checked), (el) => el.child(div().text_size(11).font_bold().text_color(t.accent_foreground).child("✓"))));
+      .on_click((_e, cx) => { cx.stop_propagation(); this.toggleSection(b, cx); })
+      .child(svg(`mods/workspace-chrome/chevron-${b.folded ? "right" : "down"}.svg`).size(12).flex_none());
+    if (b.type === "todo") return box(this.checkbox(t, Boolean(b.checked), 15).id(`check-${b.id}`).cursor_pointer()
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_click((_e, cx) => { cx.stop_propagation(); this.toggle(b, cx); }));
     return null;
   }
 
@@ -1741,7 +1803,7 @@ export default class Notes extends View {
       .on_mouse_down("left", (_e, cx) => { cx.stop_propagation(); this.dragFrom = i; this.clearSel(cx); })
       .on_mouse_move((e, cx) => this.dragOver(e, i, cx))
       .when(picked, (el) => el.bg(alpha(t.accent, "33")))
-      .when(heading, (el) => el.pt(b.type === "h1" ? 14 : 10).pb(2))
+      .when(heading, (el) => el.relative().pt(HEAD_PAD[b.type]).pb(2))
       .when(b.type === "quote", (el) => el.child(div().w(3).self_stretch().rounded(2).bg(t.input).mr(10).flex_none()))
       .when(b.type === "code", (el) => el.bg(t.raised).p(10).my(4).rounded(6))
       .when(Boolean(mark), (el) => el.child(mark))
@@ -1752,7 +1814,9 @@ export default class Notes extends View {
 
   document(t) {
     const counters = [];
+    const hidden = foldedAway(this.blocks);
     const rows = this.blocks.map((b, i) => {
+      if (hidden.has(i)) return null;
       let number = 0;
       if (b.type === "ol") {
         const lvl = b.indent ?? 0;
@@ -1766,7 +1830,7 @@ export default class Notes extends View {
           if (this.mention) cx.notify();
         })
         .child(this.blockView(t, b, i, number));
-    });
+    }).filter(Boolean);
     const menu = this.mention ? this.mentionMenu(t) : null;
     return v_flex().id("notes-doc").relative().flex_1().min_h(0).overflow_y_scrollbar().px(14).pt(12).pb(80).gap(4)
       .track_scroll(this.scroll)
@@ -2054,19 +2118,33 @@ export default class Notes extends View {
       .child(div().px(10).pt(4).pb(6).text_size(11).text_color(t.dim).child(`${space.name}'s notes`))
       .children(rows)
       .child(div().h(1).mx(6).my(4).bg(t.border))
-      .child(h_flex().id("notes-new-today").h(28).px(10).items_center().rounded(6).cursor_pointer().text_size(12.5).text_color(t.muted)
-        .hover((x) => x.bg(t.hover).text_color(t.foreground))
-        .on_click((_e, cx) => this.create(space, cx))
-        .child(list.some((n) => n.dated && n.date === today()) ? "Another note for today" : "New note for today"));
+      .child(h_flex().gap(4).items_center()
+        .child(h_flex().id("notes-new-today").flex_1().h(28).px(10).items_center().rounded(6).cursor_pointer().text_size(12.5).text_color(t.muted)
+          .hover((x) => x.bg(t.hover).text_color(t.foreground))
+          .on_click((_e, cx) => this.create(space, cx))
+          .child(list.some((n) => n.dated && n.date === today()) ? "Another note for today" : "New note for today"))
+        .when(list[0]?.open > 0, (el) => el.child(this.moveCheck(t, "notes-move-today", list[0].open))));
   }
 
-  // After + Note: the last note's open to-dos, and whether to move them here.
-  offerBar(t) {
-    const o = this.offer;
-    return h_flex().flex_none().mx(14).mb(4).px(10).py(6).gap(8).items_center().rounded(8).bg(alpha(t.accent, "1a"))
-      .child(div().flex_1().min_w(0).text_size(12).child(`${o.label} has ${o.count} open to-do${o.count === 1 ? "" : "s"}.`))
-      .child(this.button(t, "notes-move", "Move them here", (cx) => this.moveOpen(cx), true))
-      .child(this.button(t, "notes-leave", "Leave them", (cx) => { this.offer = null; cx.notify(); }));
+  // By + Note: whether the new note takes the last one's open to-dos. The choice is remembered.
+  moveCheck(t, id, count) {
+    return h_flex().id(id).h(24).px(4).gap(6).flex_none().items_center().cursor_pointer().text_size(11.5).text_color(t.muted)
+      .hover((x) => x.text_color(t.foreground))
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_click((_e, cx) => {
+        cx.stop_propagation();
+        this.moveTodos = !this.moveTodos;
+        localStorage.setItem("moveTodos", String(this.moveTodos));
+        cx.notify();
+      })
+      .child(this.checkbox(t, this.moveTodos, 13))
+      .child(`Move ${count} to-do${count === 1 ? "" : "s"}`);
+  }
+
+  checkbox(t, checked, size) {
+    return div().size(size).flex_none().rounded(4).flex().items_center().justify_center()
+      .border(1.5).border_color(checked ? t.accent : t.input).when(checked, (el) => el.bg(t.accent)
+        .child(div().text_size(size - 4).font_bold().text_color(t.accent_foreground).child("✓")));
   }
 
   button(t, id, label, onClick, strong = false) {
@@ -2114,7 +2192,9 @@ export default class Notes extends View {
         .child(`${waiting.count} need${waiting.count === 1 ? "s" : ""} you`)))
       .when(Boolean(this.path), (el) => el
         .when(older && !this.source, (el) => el.child(this.button(t, "notes-newest", mine[0].dated && mine[0].date === today() ? "Today" : "Newest", (cx) => this.openNote(mine[0].path, cx))))
-        .when(!hasToday && !this.source && Boolean(space), (el) => el.child(this.button(t, "notes-new", "+ Note", (cx) => this.create(space, cx))))
+        .when(!hasToday && !this.source && Boolean(space), (el) => el
+          .when(mine[0]?.open > 0 && !this.dates, (el) => el.child(this.moveCheck(t, "notes-move", mine[0].open)))
+          .child(this.button(t, "notes-new", "+ Note", (cx) => this.create(space, cx))))
         .child(this.source
           ? this.button(t, "notes-done", "Done", (cx) => this.doneSource(cx), true)
           : this.button(t, "notes-source", "Source", (cx) => this.editSource(cx))));
@@ -2146,7 +2226,6 @@ export default class Notes extends View {
         .child(div().flex_1().text_size(11.5).text_color(t.blocked).child(this.saveError))
         .child(this.button(t, "notes-retry", "Retry", (cx) => this.save(cx)))))
       .when(Boolean(conflictBar), (el) => el.child(conflictBar))
-      .when(Boolean(this.offer) && !this.dates && !this.source, (el) => el.child(this.offerBar(t)))
       .child(body);
   }
 

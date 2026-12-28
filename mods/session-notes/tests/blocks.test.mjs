@@ -1,7 +1,7 @@
 // Markdown <-> blocks round trips and the three-way merge, outside the app: node --test tests/*.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { parse, serialize, shortcut, block, blockKey, merge3, takeOpen, takeKept } from "../blocks.js";
+import { parse, serialize, shortcut, block, blockKey, merge3, takeOpen, takeKept, foldedAway } from "../blocks.js";
 
 const round = (md) => serialize(parse(md));
 const shape = (md) => parse(md).map((b) => [b.type, b.indent, b.text, ...(b.type === "todo" ? [b.checked] : [])]);
@@ -14,6 +14,14 @@ test("a normalized note comes back unchanged", () => {
   ].join("\n");
   assert.equal(round(md), md);
   assert.equal(round(round(md)), md);
+});
+
+test("a folded heading hides everything up to the next heading at its level", () => {
+  const blocks = parse("# One\n\na\n\n## Sub\n\nb\n\n# Two\n\nc\n");
+  blocks[2].folded = true;
+  assert.deepEqual([...foldedAway(blocks)], [3]);
+  blocks[0].folded = true;
+  assert.deepEqual([...foldedAway(blocks)], [1, 2, 3]);
 });
 
 test("blocks parse to the right types, levels and text", () => {

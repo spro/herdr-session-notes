@@ -209,6 +209,25 @@ export function merge3(base, mine, theirs, key = (x) => x) {
   return { items: out, conflicts };
 }
 
+const level = (b) => (/^h\d$/.test(b.type) ? Number(b.type[1]) : 0);
+
+// Where the section under heading `i` ends: the index of the next heading at its level or above.
+export function sectionEnd(blocks, i) {
+  let j = i + 1;
+  while (j < blocks.length && !(level(blocks[j]) && level(blocks[j]) <= level(blocks[i]))) j++;
+  return j;
+}
+
+// Indexes of the blocks inside folded sections.
+export function foldedAway(blocks) {
+  const out = new Set();
+  for (let i = 0; i < blocks.length; i++) {
+    if (!blocks[i].folded || !level(blocks[i])) continue;
+    for (const end = sectionEnd(blocks, i); i + 1 < end; i++) out.add(i + 1);
+  }
+  return out;
+}
+
 // Splits a note's blocks into what stays and the open to-dos that move to a newer note: each
 // unticked to-do with the list items indented under it, re-indented from 0. Where the first one
 // was, the note that stays gets a line saying where they went (`note`).
@@ -237,12 +256,11 @@ export function takeOpen(blocks, note) {
 // section. Returns [start, end) index ranges.
 function keptRanges(blocks) {
   const out = [];
-  const level = (b) => (/^h\d$/.test(b.type) ? Number(b.type[1]) : 0);
   for (let i = 0; i < blocks.length; i++) {
     const b = blocks[i];
     if (b.type === "code" || !TEXT.has(b.type) || !/(^|\s)#keep\b/i.test(b.text)) continue;
     let j = i + 1;
-    if (level(b)) while (j < blocks.length && !(level(blocks[j]) && level(blocks[j]) <= level(b))) j++;
+    if (level(b)) j = sectionEnd(blocks, i);
     else while (j < blocks.length && (blocks[j].indent ?? 0) > (b.indent ?? 0) && LIST.has(blocks[j].type)) j++;
     out.push([i, j]);
     i = j - 1;

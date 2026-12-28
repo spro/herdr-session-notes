@@ -7,6 +7,9 @@ also replaces Herdr's Spaces and Agents lists with one list of every space and i
 - **Live editing.** Every line is editable where it sits. `# ` makes a heading, `- ` a list,
   `[] ` a to-do (Cmd-Enter ticks it), `> ` a quote, ```` ``` ```` a code block; `**bold**`,
   `*italic*`, `~~strike~~` and `` `code` `` style as you type. Cmd-B / Cmd-I wrap a selection.
+- **Folding.** The chevron beside a heading (or Cmd-Enter on it) hides everything down to the next
+  heading at its level or above. Folds are remembered per note, not written to the file;
+  `#keep` sections stay folded in the next note.
 - **Session chips.** `[label](herdr://tab/<id>)` links show as chips with the tab's live name,
   its program icon and status ("working 12m", "needs you", "done", "idle"). Click to open.
   The header counts the linked sessions that need you; click it to go to the next one.
@@ -26,8 +29,9 @@ also replaces Herdr's Spaces and Agents lists with one list of every space and i
   fails, use **Retry**. If you switch spaces first, return to the note to resolve the draft
   before closing or reloading Herdr. The draft stays in memory only.
 - **Dated notes.** **+ Note** starts a note for today (`<space>-<date>.md`). If the last note
-  has open to-dos, a bar offers to move them over, with the lines under each; the last note
-  keeps its ticked ones and says where the rest went. Click the date in the header for the
+  has open to-dos, a checkbox beside it moves them over, with the lines under each; the last note
+  keeps its ticked ones and says where the rest went. The checkbox starts ticked and remembers
+  your choice. Click the date in the header for the
   space's other notes, newest first, with how many to-dos each still has open. An older note
   you open stays open for that space until you press + Note or restart; Today/Newest goes back.
   Tag a line `#keep` (or a heading, for its whole section) and each new note starts with a copy

@@ -20,7 +20,6 @@ function editor() {
   };
   const view = Object.assign(new Notes(), {
     path: "today", spaceId: "a", drafts: new Map(), notes: [], dirty: false,
-    offer: { from: "yesterday", label: "Yesterday" },
     syncFields() {}, releaseFields() {}, scan() {}, follow() {},
   });
   view.setText(files.get("today"));
@@ -63,8 +62,7 @@ test("moving to-dos saves the new copy before removing the old one", async () =>
     if (path === "yesterday") assert.match(files.get("today"), /- \[ \] todo/);
     write(path, ...args);
   };
-  view.moveOpen(cx);
-  await cx.pending;
+  await view.moveOpen({ path: "yesterday" }, cx);
   assert.match(files.get("today"), /- \[ \] todo/);
   assert.doesNotMatch(files.get("yesterday"), /- \[ \] todo/);
 });
@@ -76,8 +74,7 @@ test("failed destination write leaves the original intact", async () => {
     if (path === "today") throw new Error("disk full");
     write(path, ...args);
   };
-  view.moveOpen(cx);
-  await cx.pending;
+  await view.moveOpen({ path: "yesterday" }, cx);
   assert.equal(files.get("yesterday"), "- [ ] todo\n");
   assert.equal(view.saveError, "disk full");
   assert.equal(view.dirty, true);

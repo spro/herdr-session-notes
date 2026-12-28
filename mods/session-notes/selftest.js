@@ -172,6 +172,19 @@ export async function selftest(view, cx) {
     await key("backspace");
     check("Backspace deletes the selected blocks", !view.sel && view.blocks.length === 2, view.blocks.map((b) => b.text));
 
+    // Folding a heading hides its section, which stays in the note.
+    const outline = "# One\n\n- a\n\n## Sub\n\n- b\n\n# Two\n\nlast\n";
+    view.blocks = parse(outline);
+    view.changed(cx);
+    view.focusBlock(0, 0, cx);
+    await wait(cx, 50);
+    await key("check");
+    check("Cmd-Enter folds a heading and the note keeps its section", view.blocks[0].folded && body() === outline, body());
+    await key("down");
+    check("Down skips a folded section", view.indexOf(view.focusId) === 4, view.indexOf(view.focusId));
+    view.focusBlock(3, 0, cx);
+    check("moving the caret into a folded section unfolds it", !view.blocks[0].folded, view.blocks[0]);
+
     // Web links: a bare address becomes a link once you type past it, a [label](url) at once.
     view.blocks = [block("p")];
     view.syncFields();
@@ -232,8 +245,8 @@ export async function selftest(view, cx) {
     check("a named tab's links take its name, caret kept at the end", view.body.includes("[Safari Redirect Fix](herdr://tab/tbSELFTEST) and more")
       && st().selected_range().start === st().value().length, { body: view.body, caret: st().selected_range(), len: st().value().length });
 
-    // Dated notes: + Note starts today's note and offers this one's open to-dos; moving them
-    // leaves the ticked ones and a line saying where they went; an older note stays open for its space.
+    // Dated notes: + Note starts today's note and, with the box ticked, moves this one's open to-dos,
+    // which leaves the ticked ones and a line saying where they went; an older note stays open for its space.
     const space = spaces().find((s) => s.active);
     const first = view.path;
     view.blocks = parse(["# Old", "", "- [x] shipped", "- [ ] fix rounding", "  - found it", "- [ ] tax export", ""].join("\n"));
@@ -241,15 +254,16 @@ export async function selftest(view, cx) {
     view.saveTask?.cancel();
     await view.save(cx);
     await view.scan();
+    const ticked = view.moveTodos;
+    view.moveTodos = true;
     view.create(space, cx);
     await until(cx, () => view.path !== first && !view.loading);
     const created = view.path;
     check("+ Note opens a note named for today", /session-notes-selftest-\d{4}-\d{2}-\d{2}\.md$/.test(created ?? ""), created);
-    check("...and offers the last note's 2 open to-dos", view.offer?.count === 2 && view.offer?.from === first, view.offer);
-    view.moveOpen(cx);
     await until(cx, () => view.body.includes("fix rounding"));
+    view.moveTodos = ticked;
     await wait(cx, 900);
-    check("moving brings them, with the line under one", view.body.includes("- [ ] fix rounding\n  - found it\n- [ ] tax export"), view.body);
+    check("...and brings the open to-dos, with the line under one", view.body.includes("- [ ] fix rounding\n  - found it\n- [ ] tax export"), view.body);
     const old = await readTextFile(first);
     check("the old note keeps the ticked one and says where the rest went",
       old.includes("- [x] shipped") && !old.includes("fix rounding") && old.includes("Moved the open to-dos"), old);
