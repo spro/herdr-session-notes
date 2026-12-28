@@ -4,5 +4,12 @@
   "cloned_from": {
     "name": "sheet-tabs",
     "version": "0.1.19"
-  }
+  },
+  "palette": [
+    {
+      "title": "To-dos in every space",
+      "command": "session-notes-tabs.todos",
+      "words": "notes tasks next"
+    }
+  ]
 }

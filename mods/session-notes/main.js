@@ -6,7 +6,7 @@ import { View, div, svg, image } from "gpui-kit";
 import { h_flex, v_flex, EditorState, Editor, TextView, TextareaState, Textarea, ScrollHandle } from "gpui-base";
 import {
   spaces, agents, panes, focused, theme, settings, run, exec, home, appHome, checking, knownAgents, notify,
-  readTextFile, writeTextFile as writeFile, watchFolder, window, nextCommand, props, openOverlay, shared, setShared, layout,
+  readTextFile, writeTextFile as writeFile, watchFolder, window, nextCommand, props, openOverlay, closeOverlay, shared, setShared, layout,
 } from "herdr";
 import * as fs from "fs/promises";
 import { dump, selftest } from "./selftest.js";
@@ -259,6 +259,14 @@ function resolve(kind, id) {
   return a && { kind, agent: a, title: a.pane_name || clean(a.title) || a.tab_name, status: a.status, sub: `${a.space_name} · ${a.tab_name}` };
 }
 
+function spaceColor(t, s) {
+  const c = shared("space.colors")?.[s.id];
+  return typeof c === "string" && c.startsWith("#") ? c : t[c ?? "ansi6"] ?? t.ansi6 ?? t.accent;
+}
+
+// The dialog of every space's to-dos (session-notes-tabs opens the same one from the command palette).
+const openTodos = () => openOverlay({ mod: "session-notes", kind: "dialog", width: 760, height: 0.8, props: { part: "todos" } });
+
 function open(kind, id) {
   if (kind === "space") return run("space.select", { id });
   if (kind === "terminal") return run("agent.focus", { terminal: id });
@@ -322,9 +330,19 @@ export default class Notes extends View {
     if (!checking()) cx.timer.every(30000, (cx) => {
       if (window()?.visible === false) return;
       if (this.part === "sessions") this.refreshUsage(cx);
-      if (this.overview) this.scan().then(() => cx.notify());
+      if (this.part) this.scan().then(() => cx.notify());
       cx.notify();
     });
+    this.notes = [];        // every note: { path, space, dir, date, seq, dated, open, first, tasks }
+    this.index = new Map(); // space id -> its newest note's path
+    this.bySpace = new Map(); // space id -> its notes, newest first
+    // The to-dos dialog (opened from the sidebar or the command palette).
+    if (props()?.part === "todos") {
+      this.part = "todos";
+      this.loading = true;
+      if (!checking()) cx.spawn(async (cx) => { await this.scan(); this.loading = false; cx.notify(); });
+      return;
+    }
     // The sessions sidebar (the session-notes-sidebar layout puts this mod there with part: "sessions").
     if (props()?.part === "sessions") {
       this.part = "sessions";
@@ -332,16 +350,13 @@ export default class Notes extends View {
       this.sideScroll = ScrollHandle.new();
       this.usage = [];
       if (!checking()) this.refreshUsage(cx);
+      if (!checking()) cx.spawn(async (cx) => { await this.scan(); cx.notify(); });
       return;
     }
     this.spaceId = null;
-    this.index = new Map(); // space id -> its newest note's path
-    this.bySpace = new Map(); // space id -> its notes, newest first
     this.drafts = new Map(); // unsaved text to recover on returning to a space after a failed write
     this.chosen = new Map(); // space id -> an older note you opened, kept until + Note or a restart
-    this.notes = [];        // every note: { path, space, dir, date, seq, dated, open, first }
     this.dates = false;     // showing the list of this space's notes
-    this.overview = false;  // showing the open to-dos of every space
     this.jump = null;       // the to-do to go to once its note is open: { path, task, text }
     this.moveTodos = localStorage.getItem("moveTodos") !== "false"; // + Note brings the last note's open to-dos
     this.path = null;
@@ -611,7 +626,7 @@ export default class Notes extends View {
   // The space switched (or first render): save what's pending, then show its note.
   switchTo(space, cx) {
     this.spaceId = space?.id ?? null;
-    this.dates = this.overview = false;
+    this.dates = false;
     const target = this.spaceId;
     this.saveTask?.cancel();
     this.loading = true;
@@ -648,7 +663,7 @@ export default class Notes extends View {
   // + Note: a new note dated today, beside the space's last one (or in its repo's folder), starting
   // with copies of the last one's #keep lines, and its open to-dos when the box by + Note is ticked.
   create(space, cx) {
-    this.dates = this.overview = false;
+    this.dates = false;
     cx.spawn(async (cx) => {
       try {
         if (this.dirty) await this.save(cx);
@@ -682,7 +697,7 @@ export default class Notes extends View {
 
   // Opens one of this space's notes. An older one stays open for this space until + Note or a restart.
   openNote(path, cx) {
-    this.dates = this.overview = false;
+    this.dates = false;
     if (path === this.path) { this.land(cx); return cx.notify(); }
     const spaceId = this.spaceId;
     cx.spawn(async (cx) => {
@@ -1669,7 +1684,7 @@ export default class Notes extends View {
     const { at } = this.waiting();
     if (!at.length) return;
     const here = this.indexOf(this.focusId ?? this.lastFocus);
-    this.dates = this.overview = false;
+    this.dates = false;
     this.goTo(at.find((k) => k > here) ?? at[0], cx);
   }
 
@@ -1893,8 +1908,7 @@ export default class Notes extends View {
     const all = spaces();
     const node = (function find(n) { if (n?.id === "sidebar") return n; for (const c of n?.children ?? []) { const f = find(c); if (f) return f; } return null; })(layout());
     const narrow = typeof node?.size?.px === "number" && node.size.px < 160;
-    const colors = shared("space.colors") ?? {};
-    const fill = (s) => { const c = colors[s.id]; return typeof c === "string" && c.startsWith("#") ? c : t[c ?? "ansi6"] ?? t.ansi6 ?? t.accent; };
+    const fill = (s) => spaceColor(t, s);
     const waiting = all.flatMap((s) => s.tabs.filter((x) => x.status === "blocked").map((x) => ({ s, x })));
     if (narrow) {
       return v_flex().size_full().min_h(0).items_center().pt(6).gap(4)
@@ -1921,6 +1935,7 @@ export default class Notes extends View {
         .on_click(() => run("app.palette"))
         .child(image("frame/welcome/herdr.png").size(16).rounded(4).flex_none())
         .child(div().flex_1().min_w(0).truncate().text_size(12.5).child("Search or run")))))
+      .child(this.todosRow(t))
       .child(h_flex().h(30).flex_none().mt(1).mx(8).px(8).gap(6).items_center().text_size(11.5).font_medium().text_color(t.dim)
         .child(div().flex_1().child("Spaces"))
         .when(waiting.length > 0, (el) => el.child(div().id("sessions-waiting").h(18).px(6).flex_none().flex().items_center().rounded(9).cursor_pointer()
@@ -2100,7 +2115,7 @@ export default class Notes extends View {
       .font_medium().when(this.dates, (el) => el.bg(t.raised))
       .hover((x) => x.bg(t.hover))
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-      .on_click((_e, cx) => { cx.stop_propagation(); this.dates = !this.dates; this.overview = false; cx.notify(); })
+      .on_click((_e, cx) => { cx.stop_propagation(); this.dates = !this.dates; cx.notify(); })
       .child(div().min_w(0).truncate().child(name))
       .when(older, (el) => el.child(div().flex_none().text_size(10.5).text_color(t.dim).child("older")))
       .child(svg("mods/workspace-chrome/chevron-down.svg").size(12).flex_none().text_color(t.dim));
@@ -2108,93 +2123,117 @@ export default class Notes extends View {
 
   // ---------- every space's open to-dos ----------
 
-  // What to do next across spaces: open to-dos by whether they wait on you, on being started, on an
-  // agent that stopped, or on nothing. A nested one shows on its own only when it's ready to check or
-  // has its own session; otherwise the to-do it's part of stands for it.
-  overviewGroups() {
-    const groups = { needs: [], start: [], stopped: [], running: [] };
-    const shown = new Set();
-    const sessions = (md) => [...md.matchAll(LINK)].filter((m) => m[3] !== "space").map((m) => ({ kind: m[3], id: m[4], label: m[1], r: resolve(m[3], m[4]) }));
-    for (const space of spaces()) for (const note of this.bySpace.get(space.id) ?? []) {
-      for (const x of note.tasks) {
+  // What to do next, by space: each space's open to-dos, what waits on you first, then what's not
+  // started, where an agent stopped, and what's running. A nested one shows on its own only when it's
+  // ready to check or has its own session; otherwise the to-do it's part of stands for it.
+  todosBySpace() {
+    const ORDER = ["needs", "start", "stopped", "running"];
+    const sessions = (md) => [...md.matchAll(LINK)].filter((m) => m[3] !== "space").map((m) => ({ kind: m[3], id: m[4], r: resolve(m[3], m[4]) }));
+    const groups = spaces().map((space) => {
+      const rows = [], shown = new Set();
+      for (const note of this.bySpace.get(space.id) ?? []) for (const x of note.tasks) {
         // Each new note takes a copy of the #keep lines, so only the newest note's count.
         if (x.keep && note.path !== this.index.get(space.id)) continue;
         const own = sessions(x.text), all = [...own, ...x.under.flatMap(sessions)];
         if (x.within && !x.ready && !own.length) continue;
         const has = (list, status) => list.find((s) => s.r?.status === status);
         const lead = has(own, "blocked") ?? has(all, "working") ?? own.find((s) => s.r) ?? own[0] ?? all[0] ?? null;
-        const group = x.ready || has(own, "blocked") ? "needs" : has(all, "working") ? "running" : all.length ? "stopped" : "start";
+        const state = x.ready || has(own, "blocked") ? "needs" : has(all, "working") ? "running" : all.length ? "stopped" : "start";
         for (const s of own) shown.add(s.id);
-        groups[group].push({ ...x, space, note, lead });
+        rows.push({ ...x, state, space, note, lead });
       }
-    }
-    // Sessions waiting on you that no open to-do links.
-    for (const space of spaces()) for (const tab of space.tabs) {
-      if (tab.status === "blocked" && !shown.has(tab.id)) groups.needs.push({ text: tabLabel(tab), space, lead: { kind: "tab", id: tab.id, r: resolve("tab", tab.id) } });
-    }
-    return groups;
-  }
-
-  toggleOverview(cx) {
-    this.overview = !this.overview;
-    this.dates = false;
-    if (this.overview) cx.spawn(async (cx) => { await this.scan(); cx.notify(); });
-    cx.notify();
-  }
-
-  // Opens a to-do where it is: its space, its note, its line.
-  openTask(x, cx) {
-    if (!x.note) return open(x.lead.kind, x.lead.id);
-    const { path } = x.note, id = x.space.id;
-    this.jump = { path, task: x.task, text: x.text };
-    if (id === this.spaceId) return this.openNote(path, cx);
-    if (path === this.index.get(id)) this.chosen.delete(id);
-    else this.chosen.set(id, path);
-    run("space.select", { id });
-    // The tab bar puts back whichever panel that space last showed: ask for the notes after it has.
-    cx.timer.after(300, () => {
-      run("layout.select", { stack: "panel-body", child: "session-notes" });
-      run("layout.show", { id: "panel" });
+      // Sessions waiting on you that no open to-do links.
+      for (const tab of space.tabs) {
+        if (tab.status === "blocked" && !shown.has(tab.id)) rows.push({ text: tabLabel(tab), state: "needs", space, lead: { kind: "tab", id: tab.id, r: resolve("tab", tab.id) } });
+      }
+      rows.sort((a, b) => ORDER.indexOf(a.state) - ORDER.indexOf(b.state));
+      return { space, rows, needs: rows.filter((x) => x.state === "needs").length };
     });
+    // Spaces with something for you come first, otherwise in the sidebar's order.
+    return groups.filter((g) => g.rows.length).sort((a, b) => (b.needs > 0) - (a.needs > 0));
+  }
+
+  // Opens a to-do where it is: its space, then its line. The tab bar and the notes panel each read
+  // the request: the first shows the panel, the second goes to the line.
+  openTask(x) {
+    closeOverlay(props().overlay);
+    if (!x.note) return open(x.lead.kind, x.lead.id);
+    setShared("notes.jump", { at: Date.now(), space: x.space.id, path: x.note.path, task: x.task, text: x.text });
+    run("space.select", { id: x.space.id });
+  }
+
+  // In the notes panel: takes a request to go to a to-do, once its space is the one shown.
+  takeJump(space, cx) {
+    const j = shared("notes.jump");
+    if (!j || j.at === this.jumped || Date.now() - j.at > 10000 || j.space !== space?.id) return;
+    this.jumped = j.at;
+    this.jump = j;
+    // A note still loading goes there when it has loaded (see switchTo).
+    if (space.id !== this.spaceId || this.loading) this.chosen.set(space.id, j.path);
+    else cx.spawn(async (cx) => this.openNote(j.path, cx));
   }
 
   land(cx) {
     const j = this.jump;
     if (j?.path !== this.path) return;
     this.jump = null;
+    if (j.path === this.index.get(this.spaceId)) this.chosen.delete(this.spaceId);
     const i = this.blocks.findIndex((b) => b.type === "todo" && (j.task ? b.task === j.task : b.text === j.text));
     if (i >= 0) this.goTo(i, cx);
   }
 
-  overviewView(t) {
-    const groups = this.overviewGroups();
+  todosView(t) {
+    const groups = this.todosBySpace();
     const words = (md) => plainText(md.replace(LINK, "")).replace(/\s*—\s*$/, "").trim();
     const row = (x, k) => {
-      const l = x.lead, status = l ? chipStatus(l.r) : "";
-      const about = [x.space.name, x.parent && words(x.parent), x.under?.length ? `${x.done} of ${x.under.length}` : ""].filter(Boolean).join(" · ");
-      const next = x.next || x.status;
-      return v_flex().id(`task-${k}`).px(10).py(6).gap(2).rounded(6).cursor_pointer()
+      const l = x.lead, next = x.next || x.status;
+      const about = [x.parent && `Part of ${words(x.parent)}`, x.under?.length ? `${x.done} of ${x.under.length} done` : ""].filter(Boolean).join(" · ");
+      return h_flex().id(`todo-${x.space.id}-${k}`).px(10).py(7).gap(9).items_start().rounded(6).cursor_pointer()
         .hover((s) => s.bg(t.hover))
-        .on_click((_e, cx) => this.openTask(x, cx))
-        .child(h_flex().gap(8).items_center()
-          .when(Boolean(x.note), (el) => el.child(this.checkbox(t, false, 13, x.ready)))
-          .child(div().flex_1().min_w(0).truncate().text_size(13).text_color(t.foreground).child(words(x.text) || "Untitled"))
-          .when(Boolean(l), (el) => el.child(h_flex().id(`task-tab-${k}`).flex_none().gap(5).px(4).items_center().rounded(4)
-            .hover((s) => s.bg(t.raised)).tooltip("Open the session")
-            .on_click((_e, cx) => { cx.stop_propagation(); if (l.r) open(l.kind, l.id); else if (l.kind === "tab") this.resumeTab(l.id, cx); })
+        .on_click((_e, cx) => this.openTask(x))
+        .child(div().pt(3).w(14).flex_none().child(x.note ? this.checkbox(t, false, 14, x.ready) : this.statusIcon(t, "blocked", 8)))
+        .child(v_flex().flex_1().min_w(0).gap(2)
+          .child(div().w_full().text_size(13.5).text_color(t.foreground).child(words(x.text) || "Untitled"))
+          .when(Boolean(next), (el) => el.child(div().w_full().text_size(12).text_color(t.muted).child(`${x.next ? "Next: " : ""}${plainText(next)}`)))
+          .when(Boolean(about), (el) => el.child(div().w_full().truncate().text_size(11.5).text_color(t.dim).child(about))))
+        .child(h_flex().flex_none().pt(2).gap(6).items_center().text_size(11.5).text_color(t.dim)
+          .when(Boolean(x.ready), (el) => el.child(div().text_color(t.accent).font_medium().child("ready to check")))
+          .when(!l && !x.ready, (el) => el.child("not started"))
+          .when(Boolean(l), (el) => el.child(h_flex().id(`todo-tab-${x.space.id}-${k}`).gap(5).px(5).py(1).items_center().rounded(4)
+            .hover((s) => s.bg(t.raised).text_color(t.foreground)).tooltip(l.r ? "Open the session" : "Closed: go to the to-do to resume it")
+            .on_click((_e, cx) => {
+              cx.stop_propagation();
+              // Resuming a closed one takes longer than this dialog lives: its chip in the note does that.
+              if (!l.r) return this.openTask(x);
+              closeOverlay(props().overlay);
+              open(l.kind, l.id);
+            })
             .child(this.statusIcon(t, l.r?.status ?? null, 6))
-            .child(div().text_size(11).text_color(l.r?.status === "blocked" ? t.blocked : t.dim).child(status)))))
-        .when(Boolean(next), (el) => el.child(div().w_full().truncate().text_size(12).text_color(t.muted).child(`${x.next ? "Next: " : ""}${plainText(next)}`)))
-        .child(div().w_full().truncate().text_size(11).text_color(t.dim).child(about));
+            .child(div().when(l.r?.status === "blocked", (el) => el.text_color(t.blocked)).child(chipStatus(l.r) || "open")))));
     };
-    const titles = { needs: "Needs you", start: "Ready to start", stopped: "Stopped, not marked ready", running: "Running" };
-    const filled = Object.keys(titles).filter((g) => groups[g].length);
-    return v_flex().id("notes-overview").flex_1().min_h(0).overflow_y_scrollbar().p(6).pb(40).gap(1)
-      .when(!filled.length, (el) => el.child(div().p(10).text_size(12.5).text_color(t.muted).child("No open to-dos in any space.")))
-      .children(filled.flatMap((g) => [
-        div().px(10).pt(10).pb(4).text_size(11.5).font_semibold().text_color(g === "needs" ? t.blocked : t.dim).child(`${titles[g]} · ${groups[g].length}`),
-        ...groups[g].map((x, k) => row(x, `${g}-${k}`)),
-      ]));
+    return v_flex().id("notes-todos").size_full().min_h(0).text_color(t.foreground)
+      .child(h_flex().flex_none().h(44).px(20).items_center().border_b(1).border_color(t.border).font_semibold().text_size(14).child("To-dos"))
+      .child(v_flex().id("notes-todos-list").flex_1().min_h(0).overflow_y_scrollbar().px(10).pt(6).pb(20).gap(1)
+        .when(!groups.length, (el) => el.child(div().p(10).text_size(12.5).text_color(t.muted).child(this.loading ? "Loading…" : "No open to-dos in any space.")))
+        .children(groups.flatMap(({ space, rows, needs }) => [
+          h_flex().px(10).pt(14).pb(4).gap(8).items_center()
+            .child(div().size(10).flex_none().rounded(3).bg(spaceColor(t, space)))
+            .child(div().flex_none().text_size(14).font_semibold().child(space.name))
+            .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.dim).child(space.branch ?? ""))
+            .when(needs > 0, (el) => el.child(div().flex_none().text_size(11.5).font_medium().text_color(t.blocked).child(`${needs} need${needs === 1 ? "s" : ""} you`))),
+          ...rows.map(row),
+        ])));
+  }
+
+  // The sidebar's way into the to-dos dialog, with how many are ready for you to check.
+  todosRow(t) {
+    const ready = spaces().flatMap((s) => this.bySpace.get(s.id) ?? []).flatMap((n) => n.tasks).filter((x) => x.ready).length;
+    return h_flex().id("sessions-todos").h(28).flex_none().mt(4).mx(8).px(9).gap(8).items_center().rounded(7).cursor_pointer()
+      .text_size(12.5).text_color(t.muted).hover((x) => x.bg(t.hover).text_color(t.foreground))
+      .on_click(() => openTodos())
+      .child(svg("mods/workspace-chrome/circle-check.svg").size(14).flex_none())
+      .child(div().flex_1().child("To-dos"))
+      .when(ready > 0, (el) => el.child(div().flex_none().text_size(11.5).font_medium().text_color(t.accent).child(`${ready} to check`)));
   }
 
   // The space's notes, newest first: the date, how many to-dos are still open and its first line.
@@ -2260,7 +2299,9 @@ export default class Notes extends View {
   render(cx) {
     const t = theme();
     if (this.part === "sessions") return this.sessionsView(t);
+    if (this.part === "todos") return this.todosView(t);
     const space = spaces().find((s) => s.active) ?? null;
+    this.takeJump(space, cx);
     if ((space?.id ?? null) !== this.spaceId) this.switchTo(space, cx);
     const note = this.path ? this.noteAt(this.path) : null;
     const name = this.path ? noteLabel(note) : "Notes";
@@ -2283,15 +2324,14 @@ export default class Notes extends View {
         .child(h_flex().w_full().child(this.dateButton(t, name, older)))
         .when(Boolean(folder), (el) => el.child(div().w_full().text_size(10.5).text_color(t.dim).truncate().child(folder)))))
       .when(Boolean(state), (el) => el.child(div().text_size(11).text_color(t.dim).child(state)))
-      .when(!this.source, (el) => el.child(this.button(t, "notes-overview-toggle", "All spaces", (cx) => this.toggleOverview(cx), this.overview)))
-      .when(waiting.count > 0 && !this.source && !this.overview, (el) => el.child(div().id("notes-waiting").h(22).px(7).flex_none().flex().gap(5).items_center().rounded(11)
+      .when(waiting.count > 0 && !this.source, (el) => el.child(div().id("notes-waiting").h(22).px(7).flex_none().flex().gap(5).items_center().rounded(11)
         .cursor_pointer().bg(alpha(t.blocked, "26")).text_size(11.5).font_weight(600).text_color(t.blocked)
         .hover((x) => x.bg(alpha(t.blocked, "40")))
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
         .on_click((_e, cx) => { cx.stop_propagation(); this.nextWaiting(cx); })
         .child(div().size(6).rounded(3).bg(t.blocked))
         .child(`${waiting.count} need${waiting.count === 1 ? "s" : ""} you`)))
-      .when(Boolean(this.path) && !this.overview, (el) => el
+      .when(Boolean(this.path), (el) => el
         .when(older && !this.source, (el) => el.child(this.button(t, "notes-newest", mine[0].dated && mine[0].date === today() ? "Today" : "Newest", (cx) => this.openNote(mine[0].path, cx))))
         .when(!hasToday && !this.source && Boolean(space), (el) => el
           .when(mine[0]?.open > 0 && !this.dates, (el) => el.child(this.moveCheck(t, "notes-move", mine[0].open)))
@@ -2309,7 +2349,6 @@ export default class Notes extends View {
     const font = settings();
     const body = this.error && !this.path ? div().p(16).text_size(11.5).text_color(t.blocked).child(this.error)
       : this.loading ? div().p(16).text_size(12).text_color(t.dim).child("Loading…")
-      : this.overview ? this.overviewView(t)
       : this.dates && space ? this.datesView(t, space)
       : !this.path ? this.emptyView(t, space)
       : this.source ? div().flex_1().min_h(0).p(8).child(Editor.new(this.source).font_family(font.font_family).text_size(13).size_full())
@@ -2319,7 +2358,7 @@ export default class Notes extends View {
       .when(!bare, (el) => el.rounded(10).bg(t.background).border_1().border_color(t.border))
       .text_color(t.foreground).text_size(14)
       .on_action("session_notes_escape", (_e, cx) => {
-        if (this.dates || this.overview) { this.dates = this.overview = false; cx.notify(); }
+        if (this.dates) { this.dates = false; cx.notify(); }
         else if (this.source) this.doneSource(cx);
         else if (this.focusId) this.act(this.focusId, "escape", cx);
       })

@@ -1,7 +1,7 @@
 // Changed copy of Herdr's sheet-tabs mod (0.1.19, Apache 2.0): adds a Notes panel button.
 import { View, div, svg, image } from "gpui-kit";
 import { Button, h_flex, Scrollbar, ScrollHandle } from "gpui-base";
-import { spaces, panes, checking, run, openOverlay, theme, window, shared, setShared, layout, settings } from "herdr";
+import { spaces, panes, checking, nextCommand, run, openOverlay, theme, window, shared, setShared, layout, settings } from "herdr";
 import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, railWidth, sidebarMode, sidebarWidthKey, resizeSidebar, rememberWidth, toggleSidebar, hideSidebar, showSidebar } from "./sidebar.js";
 
 
@@ -51,7 +51,13 @@ function savedPanels() {
 }
 
 export default class Tabs extends View {
-  init() {
+  init(_props, cx) {
+    // The command palette's "To-dos in every space" (see mod.json), here because the tab bar is always shown.
+    if (!checking()) cx.spawn(async () => {
+      for (;;) {
+        if (await nextCommand() === "todos") openOverlay({ mod: "session-notes", kind: "dialog", width: 760, height: 0.8, props: { part: "todos" } });
+      }
+    });
     this.pressed = null;
     this.scroll = ScrollHandle.new();
     this.swipe = { acc: 0, steps: 0, at: 0, last: 0 };
@@ -130,6 +136,14 @@ export default class Tabs extends View {
   // restores a panel from the tab row's own store.
   syncPanel(space, panel, body, enabled, cx) {
     if (!space || !panel) return;
+    // Going to a to-do from the to-dos dialog shows the notes, whichever panel this space last had.
+    const jump = shared("notes.jump");
+    if (jump && jump.at !== this.jumped && Date.now() - jump.at < 10000 && jump.space === space.id) {
+      this.jumped = jump.at;
+      this.space = space.id;
+      this.choosePanel(space, "session-notes", cx);
+      return;
+    }
     const now = shownPanel(panel, body);
     const stored = savedPanels()[space.id];
     if (space.id !== this.space) {

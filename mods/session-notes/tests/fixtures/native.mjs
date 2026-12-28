@@ -4,7 +4,7 @@ export const div = null, svg = null, image = null, h_flex = null, v_flex = null,
   ScrollHandle = null, spaces = null, agents = null, panes = null, focused = null,
   theme = null, settings = null, run = null, exec = null, appHome = null,
   checking = null, knownAgents = null, watchFolder = null, window = null, nextCommand = null,
-  props = null, openOverlay = null, shared = null, setShared = null, layout = null;
+  props = null, openOverlay = null, closeOverlay = null, shared = null, setShared = null, layout = null;
 export const home = () => "/mock-home";
 export const io = {};
 export const writeTextFile = async (...args) => io.write(...args);
