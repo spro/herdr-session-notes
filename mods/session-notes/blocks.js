@@ -8,7 +8,8 @@ export const TEXT = new Set(["p", "h1", "h2", "h3", "ul", "ol", "todo", "quote",
 let next = 0;
 export const block = (type, text = "", extra = {}) => ({ id: `b${++next}`, type, text, indent: 0, ...extra });
 
-const indentOf = (s) => Math.min(3, Math.floor(s.replace(/\t/g, "  ").length / 2));
+export const MAX_INDENT = 8;
+const indentOf = (s) => Math.min(MAX_INDENT, Math.floor(s.replace(/\t/g, "  ").length / 2));
 
 export function parse(body) {
   const lines = (body ?? "").replace(/\r\n/g, "\n").split("\n");
@@ -231,23 +232,70 @@ export function foldedAway(blocks) {
   return out;
 }
 
+// Where list item `i` ends: past every list item indented under it.
+export function itemEnd(blocks, i) {
+  let j = i + 1;
+  while (j < blocks.length && (blocks[j].indent ?? 0) > (blocks[i].indent ?? 0) && LIST.has(blocks[j].type)) j++;
+  return j;
+}
+
+// Indexes of the items list item `i` is nested in, outermost first.
+export function parentsOf(blocks, i) {
+  const out = [];
+  if (!LIST.has(blocks[i].type)) return out;
+  let indent = blocks[i].indent ?? 0;
+  for (let k = i - 1; k >= 0 && indent > 0 && LIST.has(blocks[k].type); k--) {
+    if ((blocks[k].indent ?? 0) < indent) { out.unshift(k); indent = blocks[k].indent ?? 0; }
+  }
+  return out;
+}
+
+// A note's open to-dos: each with the item it's nested in, how many to-dos under it are ticked, and
+// the Status and Next an agent keeps under it. `within` says it's part of another open to-do.
+export function openTasks(blocks) {
+  const kept = new Set(keptRanges(blocks).flatMap(([i, j]) => Array.from({ length: j - i }, (_, n) => i + n)));
+  return blocks.flatMap((b, i) => {
+    if (b.type !== "todo" || b.checked) return [];
+    const up = parentsOf(blocks, i).map((k) => blocks[k]);
+    const under = blocks.slice(i + 1, itemEnd(blocks, i)), subs = under.filter((x) => x.type === "todo");
+    // A label's text, or the bullets under it when it has none.
+    const labelled = (label) => {
+      const k = under.findIndex((x) => x.indent === under[0].indent && x.type === "ul" && x.text.startsWith(`${label}:`));
+      if (k < 0) return "";
+      return under[k].text.slice(label.length + 1).trim() || under.slice(k + 1, itemEnd(under, k)).map((x) => x.text).join("; ");
+    };
+    return [{
+      task: b.task, text: b.text, ready: Boolean(b.ready), keep: kept.has(i),
+      parent: up.at(-1)?.text ?? null, within: up.some((x) => x.type === "todo" && !x.checked),
+      under: subs.map((x) => x.text), done: subs.filter((x) => x.checked).length,
+      status: labelled("Status"), next: labelled("Next"),
+    }];
+  });
+}
+
 // Splits a note's blocks into what stays and the open to-dos that move to a newer note: each
 // unticked to-do with the list items indented under it, re-indented from 0. Where the first one
-// was, the note that stays gets a line saying where they went (`note`).
+// was, the note that stays gets a line saying where they went (`note`). One nested in an item that
+// stays goes under a plain copy of it, so it still says what it's part of.
 export function takeOpen(blocks, note) {
   const kept = [], moved = [];
   const keep = new Set(keptRanges(blocks).flatMap(([i, j]) => Array.from({ length: j - i }, (_, n) => i + n)));
+  const copied = new Set();
   let told = false;
   for (let i = 0; i < blocks.length; i++) {
     const b = blocks[i];
     if (b.type !== "todo" || b.checked || keep.has(i)) { kept.push(b); continue; }
-    let j = i + 1;
-    while (j < blocks.length && (blocks[j].indent ?? 0) > (b.indent ?? 0) && LIST.has(blocks[j].type)) j++;
-    const base = b.indent ?? 0;
+    const j = itemEnd(blocks, i), base = b.indent ?? 0;
+    const up = parentsOf(blocks, i), root = blocks[up[0] ?? i].indent ?? 0;
     if (!told) { kept.push(block("p", note)); told = true; }
+    for (const p of up) {
+      if (copied.has(p)) continue;
+      copied.add(p);
+      moved.push(block("ul", blocks[p].text, { indent: blocks[p].indent - root }));
+    }
     for (let k = i; k < j; k++) {
       if (keep.has(k)) kept.push({ ...blocks[k], indent: blocks[k].indent - base - 1 });
-      else moved.push({ ...blocks[k], indent: blocks[k].indent - base });
+      else moved.push({ ...blocks[k], indent: blocks[k].indent - root });
     }
     i = j - 1;
   }
@@ -262,9 +310,7 @@ function keptRanges(blocks) {
   for (let i = 0; i < blocks.length; i++) {
     const b = blocks[i];
     if (b.type === "code" || !TEXT.has(b.type) || !/(^|\s)#keep\b/i.test(b.text)) continue;
-    let j = i + 1;
-    if (level(b)) j = sectionEnd(blocks, i);
-    else while (j < blocks.length && (blocks[j].indent ?? 0) > (b.indent ?? 0) && LIST.has(blocks[j].type)) j++;
+    const j = level(b) ? sectionEnd(blocks, i) : itemEnd(blocks, i);
     out.push([i, j]);
     i = j - 1;
   }

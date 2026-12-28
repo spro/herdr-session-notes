@@ -1,7 +1,7 @@
 // Markdown <-> blocks round trips and the three-way merge, outside the app: node --test tests/*.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { parse, serialize, shortcut, block, blockKey, merge3, takeOpen, takeKept, foldedAway } from "../blocks.js";
+import { parse, serialize, shortcut, block, blockKey, merge3, takeOpen, takeKept, foldedAway, openTasks } from "../blocks.js";
 
 const round = (md) => serialize(parse(md));
 const shape = (md) => parse(md).map((b) => [b.type, b.indent, b.text, ...(b.type === "todo" ? [b.checked] : [])]);
@@ -14,6 +14,12 @@ test("a normalized note comes back unchanged", () => {
   ].join("\n");
   assert.equal(round(md), md);
   assert.equal(round(round(md)), md);
+});
+
+test("open to-dos carry their parent, progress and next step", () => {
+  const [a, b] = openTasks(parse("- [ ] a\n  - Status:\n    - x\n    - y\n  - Next: go\n  - [?] b\n    - Next: look\n  - [x] c\n"));
+  assert.deepEqual([a.status, a.next, a.done, a.under.length, a.within], ["x; y", "go", 1, 2, false]);
+  assert.deepEqual([b.parent, b.next, b.ready, b.within], ["a", "look", true, true]);
 });
 
 test("a folded heading hides everything up to the next heading at its level", () => {
@@ -131,7 +137,7 @@ test("open to-dos move to a new note with the lines under them; ticked ones stay
     "- plain item [Fix](herdr://tab/tb1)", "", "## Notes", "",
   ].join("\n"));
   assert.equal(serialize(moved), [
-    "- [ ] open under a ticked one",
+    "- done one", "  - [ ] open under a ticked one",
     "- [ ] fix it [Fix](herdr://tab/tb1)", "  - found the cause", "    - deeper note",
     "- [ ] second open",
     "- [ ] open in another section", "",

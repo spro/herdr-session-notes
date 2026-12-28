@@ -316,6 +316,18 @@ def mine(body, who):
     return lines, merged
 
 
+def parents(lines, i):
+    """The list items line i is nested in, outermost first, without their boxes and IDs."""
+    out, base = [], indent(lines[i])
+    for j in range(i - 1, -1, -1):
+        if base == 0 or HEAD.match(lines[j]):
+            break
+        if LIST.match(lines[j]) and indent(lines[j]) < base:
+            base = indent(lines[j])
+            out.insert(0, re.sub(r"^\s*\S+\s+(\[.\]\s+)?|\s*<!--herdr-task:.*?-->", "", lines[j]))
+    return out
+
+
 def anchor_line(lines, anchor):
     hits = [i for i, l in enumerate(lines) if anchor in l]
     if not hits:
@@ -395,6 +407,9 @@ def render_mine(who, path, text):
         h = heading_above(lines, s)
         if h and not HEAD.match(lines[s]):
             out.append(f"(under {h})")
+        up = parents(lines, s) if LIST.match(lines[s]) else []
+        if up:
+            out.append(f"(part of: {' › '.join(up)})")
         out.extend(lines[s:e])
         out.append("")
     return "\n".join(out).rstrip() + "\n"
@@ -592,6 +607,8 @@ The herdr CLI skill and HERDR_ENV check apply only to the terminal multiplexer.
 - Use session-note add "- <text>" --under "<task>" only for something worth keeping after
   the status moves on, like a decision and why. Fix or remove lines of yours that are no
   longer true with session-note replace, rather than adding a correction.
+- For nested to-dos, keep one status on the parent. Give a nested one its own only when it's
+  separate work, like another agent's. Check a parent only once every to-do under it is [?] or [x].
 - Use session-note check "<task>" when done. It marks the to-do [?], ready for the user to
   check, and they tick it off. If they want more done on it, uncheck it while you work.
 - When the user gives you a new task here that isn't in the note, add it yourself with

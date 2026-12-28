@@ -110,6 +110,10 @@ class SessionNote(unittest.TestCase):
         self.assertIn(f"{ME}\n  - Status:\n    - pushed\n    - deployed\n  - only on Safari\n- [ ] other\n",
                       self.body("acme-2026-12-01.md"))
 
+    def test_mine_says_what_a_nested_todo_is_part_of(self):
+        self.note("acme-2026-12-01.md", f"# Mon\n\n- [ ] checkout\n  - [ ] fix rounding {ME}\n")
+        self.assertIn("(part of: checkout)\n  - [ ] fix rounding", self.run_("mine").stdout)
+
     def test_undo_restores_the_note_edited_last(self):
         self.note("acme-2026-12-01.md", f"# Mon\n\n- [ ] fix rounding {ME}\n")
         self.note("acme-2026-12-04.md", "# Thu\n")

@@ -12,6 +12,10 @@ also replaces Herdr's Spaces and Agents lists with one list of every space and i
   `#keep` sections stay folded in the next note.
 - **Ready to check.** When an agent finishes a to-do it marks it `[?]`, not done. Click the `?` box
   (or Cmd-Enter) to tick it off, and click again to reopen it. It counts as open until you do.
+- **All spaces.** The header button lists every space's open to-dos with their next step: what needs you,
+  what's ready to start, where an agent stopped, and what's running. Click one to go to its line, or
+  its status to open the session. Nested to-dos count toward their parent ("2 of 5") and get their own
+  row only when they're ready to check or have their own session.
 - **Session chips.** `[label](herdr://tab/<id>)` links show as chips with the tab's live name,
   its program icon and status ("working 12m", "needs you", "done", "idle"). Click to open.
   The header counts the linked sessions that need you; click it to go to the next one.
