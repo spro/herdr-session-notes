@@ -10,7 +10,7 @@ import {
 } from "herdr";
 import * as fs from "fs/promises";
 import { dump, selftest } from "./selftest.js";
-import { parse, serialize, checkMark, setMark, isStep, itemEnd, shortcut, block, blockKey, merge3, takeOpen, takeKept, sectionEnd, foldedAway, parentsOf, openTasks, MAX_INDENT, LIST, TEXT } from "./blocks.js";
+import { parse, serialize, checkMark, setMark, isStep, itemEnd, shortcut, block, blockKey, merge3, takeOpen, takeKept, sectionEnd, foldedAway, parentsOf, openTasks, allTasks, taskChanges, MAX_INDENT, LIST, TEXT } from "./blocks.js";
 
 const ROOT = () => `${home()}/notes/herdr`;
 const FRONT = /^---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/;
@@ -265,6 +265,8 @@ function spaceColor(t, s) {
 }
 
 // The dialog of every space's to-dos (session-notes-tabs opens the same one from the command palette).
+// A to-do's words, without its session links.
+const taskWords = (md) => plainText(md.replace(LINK, "")).replace(/\s*—\s*$/, "").trim();
 const openTodos = () => openOverlay({ mod: "session-notes", kind: "dialog", width: 760, height: 0.8, props: { part: "todos" } });
 
 function open(kind, id) {
@@ -403,6 +405,7 @@ export default class Notes extends View {
       for (let ok = true; ok;) {
         const watch = watchFolder(ROOT());
         await this.scan();
+        if (this.recap) await this.loadRecap(this.recap.range);
         this.loading = false;
         cx.notify();
         ok = await watch.then(() => true, () => false);
@@ -2245,9 +2248,109 @@ export default class Notes extends View {
     if (i >= 0) this.goTo(i, cx);
   }
 
+  // ---------- the recap ----------
+
+  // What changed in every space's to-dos over a range of days: "today", "last" (the last day before
+  // today when any changed) or "week". `.daily` keeps each note as it was before its first edit of a day, so
+  // a note's first copy in the range is where it started, and its first one after it (or the file
+  // now) is where it ended.
+  async loadRecap(range) {
+    const copies = await Promise.all(this.notes.map(async (note) => {
+      const dir = `${ROOT()}/.daily${note.path.slice(ROOT().length)}`;
+      const names = await fs.readdir(dir).catch(() => []);
+      return { note, dir, days: names.filter((n) => /^\d{4}-\d{2}-\d{2}\.md$/.test(n)).map((n) => n.slice(0, 10)).sort() };
+    }));
+    const now = today();
+    const week = new Date();
+    week.setDate(week.getDate() - 6);
+    const read = async (path) => allTasks(parse(splitFront((await readTextFile(path).catch(() => "")).replace(/^<!--herdr-modified:\d+-->\n/, "")).body));
+    const changed = async (from, to) => {
+      const bySpace = new Map();
+      await Promise.all(copies.map(async ({ note, dir, days }) => {
+        const start = days.find((d) => d >= from && d <= to), end = days.find((d) => d > to);
+        if (!start || !note.space) return;
+        const [before, after] = await Promise.all([read(`${dir}/${start}.md`), read(end ? `${dir}/${end}.md` : note.path)]);
+        if (!bySpace.has(note.space)) bySpace.set(note.space, { before: [], after: [] });
+        const s = bySpace.get(note.space);
+        s.before.push(...before);
+        s.after.push(...after.map((x) => ({ ...x, note })));
+      }));
+      const groups = [];
+      for (const [id, { before, after }] of bySpace) {
+        const space = spaces().find((s) => s.id === id) ?? null;
+        const name = space?.name ?? after[0]?.note.path.split("/").pop().replace(/(-\d{4}-\d{2}-\d{2}(-\d+)?)?\.md$/, "");
+        const c = taskChanges(before, after);
+        if (c.finished.length + c.updated.length + c.added.length) groups.push({ id, space, name, ...c, stalled: [] });
+      }
+      return groups;
+    };
+    let { last } = this.recap ?? {}, groups = [];
+    if (range === "last") {
+      last = null;
+      for (const day of [...new Set(copies.flatMap((c) => c.days))].filter((d) => d < now).sort().reverse()) {
+        groups = await changed(day, day);
+        if (groups.length) { last = day; break; }
+      }
+    } else groups = await changed(range === "today" ? now : ymd(week), now);
+    // Over a week, also the open to-dos that nothing happened to.
+    if (range === "week") for (const space of spaces()) {
+      const g = groups.find((x) => x.id === space.id);
+      const moved = new Set(g ? [...g.updated, ...g.added].flatMap((x) => [x.task, x.text]) : []);
+      const stalled = (this.bySpace.get(space.id) ?? []).flatMap((note) => note.tasks.filter((x) => !x.within && !x.keep && !moved.has(x.task) && !moved.has(x.text)).map((x) => ({ ...x, note })));
+      if (!stalled.length) continue;
+      if (g) g.stalled = stalled;
+      else groups.push({ id: space.id, space, name: space.name, finished: [], updated: [], added: [], stalled });
+    }
+    const order = spaces().map((s) => s.id);
+    groups.sort((a, b) => (order.indexOf(a.id) + 1 || 999) - (order.indexOf(b.id) + 1 || 999));
+    // Another range may have been picked while this one was read.
+    if (!this.recap || this.recap.range === range) this.recap = { range, last, groups };
+  }
+
+  showRecap(range, cx) {
+    this.recap = { ...this.recap, range, groups: null };
+    cx.spawn(async (cx) => {
+      try { await this.loadRecap(range); }
+      catch (e) { this.recap = null; notify({ title: "Couldn't read the recap", body: String(e?.message ?? e), level: "error" }); }
+      cx.notify();
+    });
+    cx.notify();
+  }
+
+  recapView(t) {
+    const { groups } = this.recap;
+    const line = (text) => div().px(10).py(14).text_size(12.5).text_color(t.muted).child(text);
+    if (!groups) return [line("Loading…")];
+    if (!groups.length) return [line("No to-dos changed.")];
+    const KINDS = [["finished", "Finished"], ["updated", "Worked on"], ["added", "Added"], ["stalled", "Hasn't moved"]];
+    const count = (k) => groups.reduce((n, g) => n + g[k].length, 0);
+    const row = (g, kind, x, k) => {
+      const about = [x.box === "-" && "Dropped", x.ready && "Ready to check", x.parent && `Part of ${taskWords(x.parent)}`].filter(Boolean).join(" · ");
+      return h_flex().id(`recap-${g.id}-${kind}-${k}`).px(10).py(5).gap(9).items_start().rounded(6)
+        .when(Boolean(g.space), (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click(() => this.openTask({ ...x, space: g.space })))
+        .child(div().pt(3).w(14).flex_none().child(this.checkbox(t, x.box, 14)))
+        .child(v_flex().flex_1().min_w(0).gap(2)
+          .child(div().w_full().text_size(13.5).text_color(kind === "stalled" ? t.muted : t.foreground).child(taskWords(x.text) || "Untitled"))
+          .when(Boolean(x.status), (el) => el.child(div().w_full().text_size(12).text_color(t.muted).child(plainText(x.status))))
+          .when(Boolean(about), (el) => el.child(div().w_full().truncate().text_size(11.5).text_color(t.dim).child(about))));
+    };
+    return [
+      line(KINDS.filter(([k]) => count(k)).map(([k, name]) => `${count(k)} ${k === "stalled" ? "not moved" : name.toLowerCase()}`).join(" · ")),
+      ...groups.flatMap((g) => [
+        h_flex().px(10).pt(10).pb(2).gap(8).items_center()
+          .child(div().size(10).flex_none().rounded(3).bg(g.space ? spaceColor(t, g.space) : t.dim))
+          .child(div().flex_none().text_size(14).font_semibold().child(g.name))
+          .when(!g.space, (el) => el.child(div().text_size(11.5).text_color(t.dim).child("closed"))),
+        ...KINDS.filter(([k]) => g[k].length).flatMap(([k, name]) => [
+          div().px(10).pt(6).pb(2).text_size(11.5).font_medium().text_color(t.dim).child(name),
+          ...g[k].map((x, n) => row(g, k, x, n)),
+        ]),
+      ]),
+    ];
+  }
+
   todosView(t) {
-    const groups = this.todosBySpace();
-    const words = (md) => plainText(md.replace(LINK, "")).replace(/\s*—\s*$/, "").trim();
+    const groups = this.recap ? [] : this.todosBySpace(), words = taskWords;
     const row = (x, k) => {
       const l = x.lead, stopped = x.state === "stopped" && !x.mark;
       const action = (name, tip, act, strong) => div().id(`todo-${name}-${x.space.id}-${k}`).px(5).py(1).rounded(4).cursor_pointer()
@@ -2292,9 +2395,15 @@ export default class Notes extends View {
             .when(Boolean(x.mark), (el) => el.child(action("Undo", "Put it back", (cx) => this.markTask(x, x.ready ? "?" : " ", cx)))))));
     };
     return v_flex().id("notes-todos").size_full().min_h(0).text_color(t.foreground)
-      .child(h_flex().flex_none().h(44).px(20).items_center().border_b(1).border_color(t.border).font_semibold().text_size(14).child("To-dos"))
+      .child(h_flex().flex_none().h(44).px(20).items_center().gap(4).border_b(1).border_color(t.border)
+        .child(this.button(t, "todos-open", "To-dos", (cx) => { this.recap = null; cx.notify(); }, !this.recap))
+        .child(this.button(t, "todos-recap", "Recap", (cx) => { if (!this.recap) this.showRecap("today", cx); }, Boolean(this.recap)))
+        .child(div().flex_1())
+        .children(!this.recap ? [] : [["today", "Today"], ["last", this.recap.last ? dayLabel(this.recap.last) : "Last active day"], ["week", "Last 7 days"]]
+          .map(([range, label]) => this.button(t, `recap-${range}`, label, (cx) => this.showRecap(range, cx), this.recap.range === range))))
       .child(v_flex().id("notes-todos-list").flex_1().min_h(0).overflow_y_scrollbar().px(10).pt(6).pb(20).gap(1)
-        .when(!groups.length, (el) => el.child(div().p(10).text_size(12.5).text_color(t.muted).child(this.loading ? "Loading…" : "No open to-dos in any space.")))
+        .when(Boolean(this.recap), (el) => el.children(this.recapView(t)))
+        .when(!this.recap && !groups.length, (el) => el.child(div().p(10).text_size(12.5).text_color(t.muted).child(this.loading ? "Loading…" : "No open to-dos in any space.")))
         .children(groups.flatMap(({ space, rows, needs }) => [
           h_flex().px(10).pt(14).pb(4).gap(8).items_center()
             .child(div().size(10).flex_none().rounded(3).bg(spaceColor(t, space)))

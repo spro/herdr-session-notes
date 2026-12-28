@@ -1,7 +1,7 @@
 // Markdown <-> blocks round trips and the three-way merge, outside the app: node --test tests/*.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { parse, serialize, shortcut, block, blockKey, merge3, takeOpen, takeKept, foldedAway, openTasks } from "../blocks.js";
+import { parse, serialize, shortcut, block, blockKey, merge3, takeOpen, takeKept, foldedAway, openTasks, allTasks, taskChanges } from "../blocks.js";
 
 const round = (md) => serialize(parse(md));
 const shape = (md) => parse(md).map((b) => [b.type, b.indent, b.text, ...(b.type === "todo" ? [b.checked] : [])]);
@@ -27,6 +27,14 @@ test("dropped to-dos and a ticked one's next steps stay behind", () => {
   assert.equal(round(md), md);
   assert.equal(takeOpen(parse(md), "moved").moved.length, 0);
   assert.equal(openTasks(parse(md)).length, 0);
+});
+
+test("a recap tells finished, updated and new to-dos apart, wherever they moved", () => {
+  const tasks = (md) => allTasks(parse(md));
+  const before = [...tasks("- [ ] a\n- [ ] b\n- [x] old\n- [ ] same\n")];
+  const after = [...tasks("- [x] old\n"), ...tasks("- [x] a\n- [ ] b\n  - Status: going\n- [ ] same\n- [-] c\n- [ ] d\n- [x] k #keep\n")];
+  const got = taskChanges(before, after);
+  assert.deepEqual(Object.values(got).map((xs) => xs.map((x) => x.text)), [["a", "c"], ["b"], ["d"]]);
 });
 
 test("a folded heading hides everything up to the next heading at its level", () => {

@@ -117,6 +117,13 @@ class SessionNote(unittest.TestCase):
         self.run_("status", "fix rounding", "fixed", "--next", "fix it", "--next", "deploy")
         self.assertIn("  - [x] Next: fix it\n  - [ ] Next: deploy\n", self.body("acme-2026-12-01.md"))
 
+    def test_a_keep_line_copied_across_notes_means_the_newest(self):
+        for day in ("01", "04"):
+            self.note(f"acme-2026-12-{day}.md", f"# Links #keep\n\n- PRs {ME}\n\n# Day {day}\n")
+        self.run_("replace", "- PRs", "- Merged PRs")
+        self.assertIn("- Merged PRs", self.body("acme-2026-12-04.md"))
+        self.assertIn("- PRs", self.body("acme-2026-12-01.md"))
+
     def test_mine_says_what_a_nested_todo_is_part_of(self):
         self.note("acme-2026-12-01.md", f"# Mon\n\n- [ ] checkout\n  - [ ] fix rounding {ME}\n")
         self.assertIn("(part of: checkout)\n  - [ ] fix rounding", self.run_("mine").stdout)

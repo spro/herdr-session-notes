@@ -255,12 +255,12 @@ export function parentsOf(blocks, i) {
   return out;
 }
 
-// A note's open to-dos: each with the item it's nested in, how many to-dos under it are ticked, and
+// A note's to-dos: each with its box, the item it's nested in, how many to-dos under it are ticked, and
 // the Status and next steps an agent keeps under it. `within` says it's part of another open to-do.
-export function openTasks(blocks) {
+export function allTasks(blocks) {
   const kept = new Set(keptRanges(blocks).flatMap(([i, j]) => Array.from({ length: j - i }, (_, n) => i + n)));
   return blocks.flatMap((b, i) => {
-    if (b.type !== "todo" || b.checked || isStep(b)) return [];
+    if (b.type !== "todo" || isStep(b)) return [];
     const up = parentsOf(blocks, i).map((k) => blocks[k]);
     const under = blocks.slice(i + 1, itemEnd(blocks, i)), subs = under.filter((x) => x.type === "todo" && !isStep(x));
     // A label's text, or the bullets under it when it has none.
@@ -269,12 +269,35 @@ export function openTasks(blocks) {
       text: x.text.slice(label.length + 1).trim() || under.slice(k + 1, itemEnd(under, k)).map((y) => y.text).join("; "),
     }]));
     return [{
-      task: b.task, text: b.text, ready: Boolean(b.ready), keep: kept.has(i),
+      task: b.task, text: b.text, box: checkMark(b), ready: Boolean(b.ready), keep: kept.has(i),
       parent: up.at(-1)?.text ?? null, within: up.some((x) => x.type === "todo" && !x.checked),
       under: subs.map((x) => x.text), done: subs.filter((x) => x.checked).length,
+      lines: under.map((x) => checkMark(x) + x.text),
       status: labelled("Status")[0]?.text ?? "", steps: labelled("Next"),
     }];
   });
+}
+
+const closed = (x) => x.box === "x" || x.box === "-";
+export const openTasks = (blocks) => allTasks(blocks).filter((x) => !closed(x));
+
+// What happened to a space's to-dos between two states of its notes (each a list of tasks): the ones
+// closed, the open ones an agent or you updated, and the new ones. #keep lines are left out, as every
+// new note takes copies of them.
+export function taskChanges(before, after) {
+  const was = new Map();
+  for (const x of before) for (const key of [x.task, x.text]) if (key && !(was.has(key) && closed(was.get(key)))) was.set(key, x);
+  const said = (x) => JSON.stringify([x.box, x.text, x.lines]);
+  const out = { finished: [], updated: [], added: [] };
+  for (const x of after) {
+    if (x.keep) continue;
+    const old = was.get(x.task) ?? was.get(x.text);
+    if (closed(x)) { if (!old || !closed(old)) out.finished.push(x); }
+    else if (!old) out.added.push(x);
+    // A nested one's change shows as its parent's, as `lines` has everything under it.
+    else if (said(old) !== said(x) && (!x.within || x.ready)) out.updated.push(x);
+  }
+  return out;
 }
 
 // Splits a note's blocks into what stays and the open to-dos that move to a newer note: each

@@ -18,7 +18,9 @@ also replaces Herdr's Spaces and Agents lists with one list of every space and i
   status to open the session. Nested to-dos count toward their parent ("2 of 5 done") and get their
   own row only when they're ready to check or have their own session. Tick, reopen or drop a to-do
   there (dropped is `[-]`: closed without being done), tick a next step, or press **Continue** to
-  ask a stopped session to go on from its next steps.
+  ask a stopped session to go on from its next steps. **Recap** there shows what was finished, worked
+  on and added in each space today, on the last active day or over the last 7 days (with the open
+  to-dos that haven't moved), from the daily copies kept in `.daily`.
 - **Session chips.** `[label](herdr://tab/<id>)` links show as chips with the tab's live name,
   its program icon and status ("working 12m", "needs you", "done", "idle"). Click to open.
   The header counts the linked sessions that need you; click it to go to the next one.

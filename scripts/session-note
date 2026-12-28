@@ -25,7 +25,8 @@ them and follows edits live. "The note" is the newest one.
                                  On a Next step, tick it
   session-note replace OLD NEW   replace OLD, which must appear exactly once
 ANCHOR, TEXT and OLD are looked for in the notes that link this tab and the newest note,
-newest first; they must match in only one note.
+newest first; they must match in only one note, except in #keep lines, where the newest
+note's copy is the one meant.
   session-note history           saved copies from before each edit; undo restores the last
   session-note --rule            how agents should use this (prints nothing outside herdr)
   session-note record PROVIDER [ID]  link a session to this tab (ID defaults to hook stdin)
@@ -138,10 +139,20 @@ def pick(who, text, what):
             hits.append((path, old))
     if not hits:
         die(f"no line contains {text!r}")
+    if len(hits) > 1 and in_keep(split(hits[0][1])[1], text):
+        return hits[0]
     if len(hits) > 1:
         names = ", ".join(os.path.basename(path) for path, _ in hits)
         die(f"{what} {text!r} is in {len(hits)} notes ({names}): give more of the line")
     return hits[0]
+
+
+def in_keep(body, text):
+    """Whether text is in a #keep line or section, which older notes have copies of: the newest counts."""
+    lines, at = body.split("\n"), body[:body.index(text)].count("\n")
+    if text.startswith("\n"):
+        at += 1
+    return any(re.search(r"(^|\s)#keep\b", l, re.I) and i <= at < block_end(lines, i) for i, l in enumerate(lines))
 
 
 def tab_info(tab):
