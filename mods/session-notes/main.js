@@ -1689,6 +1689,15 @@ export default class Notes extends View {
     return (program.tint ? svg(program.icon).text_color(t.muted) : image(program.icon)).size(size).flex_none();
   }
 
+  // The chevron at the right of a row that folds what's under it: a space's tabs, a heading's section.
+  foldChevron(t, id, folded, what, toggle) {
+    return h_flex().id(id).size(18).flex_none().items_center().justify_center().rounded(4).cursor_pointer()
+      .text_color(t.dim).hover((x) => x.bg(t.hover).text_color(t.foreground)).tooltip(`${folded ? "Show" : "Hide"} ${what}`)
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_click((_e, cx) => { cx.stop_propagation(); toggle(cx); })
+      .child(svg(`mods/workspace-chrome/chevron-${folded ? "right" : "down"}.svg`).size(12).flex_none());
+  }
+
   // An inline herdr link, drawn inside the text as a chip with its live status.
   chip(t, ctx, size = 14, color = t.foreground) {
     const kind = markOf(ctx.token.text);
@@ -1736,20 +1745,13 @@ export default class Notes extends View {
           .child(status))));
   }
 
-  // The gutter before a block's text: bullet, number, checkbox, or a heading's fold chevron (in the
-  // page margin, so headings stay lined up with the text). Clicking the rest it puts the caret in the block.
+  // The gutter before a block's text: bullet, number, checkbox. Clicking it puts the caret in the block.
   marker(t, b, i, number) {
     const box = (child) => div().id(`gut-${b.id}`).w(24).h(SIZE[b.type] * 1.5).flex_none().flex().items_center().justify_center()
       .on_mouse_down("left", (_e, cx) => { cx.stop_propagation(); this.focusBlock(i, null, cx); })
       .child(child);
     if (b.type === "ul") return box(div().size(5).rounded(3).bg(t.foreground));
     if (b.type === "ol") return box(div().text_size(SIZE.ol).text_color(t.muted).child(`${number}.`));
-    if (/^h\d$/.test(b.type)) return div().id(`fold-${b.id}`).absolute().left(-12).top(HEAD_PAD[b.type]).w(14).h(SIZE[b.type] * 1.5)
-      .flex().items_center().justify_center().rounded(4).cursor_pointer()
-      .text_color(t.dim).hover((x) => x.bg(t.hover).text_color(t.foreground)).tooltip(b.folded ? "Show section" : "Hide section")
-      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-      .on_click((_e, cx) => { cx.stop_propagation(); this.toggleSection(b, cx); })
-      .child(svg(`mods/workspace-chrome/chevron-${b.folded ? "right" : "down"}.svg`).size(12).flex_none());
     if (b.type === "todo") return box(this.checkbox(t, Boolean(b.checked), 15).id(`check-${b.id}`).cursor_pointer()
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_click((_e, cx) => { cx.stop_propagation(); this.toggle(b, cx); }));
@@ -1803,11 +1805,13 @@ export default class Notes extends View {
       .on_mouse_down("left", (_e, cx) => { cx.stop_propagation(); this.dragFrom = i; this.clearSel(cx); })
       .on_mouse_move((e, cx) => this.dragOver(e, i, cx))
       .when(picked, (el) => el.bg(alpha(t.accent, "33")))
-      .when(heading, (el) => el.relative().pt(HEAD_PAD[b.type]).pb(2))
+      .when(heading, (el) => el.pt(HEAD_PAD[b.type]).pb(2))
       .when(b.type === "quote", (el) => el.child(div().w(3).self_stretch().rounded(2).bg(t.input).mr(10).flex_none()))
       .when(b.type === "code", (el) => el.bg(t.raised).p(10).my(4).rounded(6))
       .when(Boolean(mark), (el) => el.child(mark))
-      .child(field);
+      .child(field)
+      .when(heading, (el) => el.child(h_flex().h(size * 1.5).flex_none().items_center()
+        .child(this.foldChevron(t, `fold-${b.id}`, b.folded, "section", (cx) => this.toggleSection(b, cx)))));
     for (const a of new Set(Object.values(BLOCK_KEYS))) row = row.on_action(`session_note_${a}`, (_e, cx) => this.act(b.id, a, cx));
     return row;
   }
@@ -2005,11 +2009,7 @@ export default class Notes extends View {
       .child(h_flex().w(15).flex_none().items_center().justify_center().child(div().size(9).rounded(3).bg(color)))
       .child(div().flex_initial().min_w(0).truncate().font_semibold().text_color(s.active ? t.foreground : t.muted).child(s.name))
       .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(s.branch ?? ""))
-      .when(folded !== null, (el) => el.child(h_flex().id(`sessions-fold-${s.id}`).size(18).flex_none().items_center().justify_center().rounded(4)
-        .text_color(t.dim).hover((x) => x.bg(t.hover).text_color(t.foreground)).tooltip(folded ? "Show tabs" : "Hide tabs")
-        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-        .on_click((_e, cx) => { cx.stop_propagation(); this.toggleFold(s.id); cx.notify(); })
-        .child(svg(`mods/workspace-chrome/chevron-${folded ? "right" : "down"}.svg`).size(12).flex_none())));
+      .when(folded !== null, (el) => el.child(this.foldChevron(t, `sessions-fold-${s.id}`, folded, "tabs", (cx) => { this.toggleFold(s.id); cx.notify(); })));
   }
 
   toggleFold(id) {

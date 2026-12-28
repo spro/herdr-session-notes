@@ -7,7 +7,7 @@ also replaces Herdr's Spaces and Agents lists with one list of every space and i
 - **Live editing.** Every line is editable where it sits. `# ` makes a heading, `- ` a list,
   `[] ` a to-do (Cmd-Enter ticks it), `> ` a quote, ```` ``` ```` a code block; `**bold**`,
   `*italic*`, `~~strike~~` and `` `code` `` style as you type. Cmd-B / Cmd-I wrap a selection.
-- **Folding.** The chevron beside a heading (or Cmd-Enter on it) hides everything down to the next
+- **Folding.** The chevron at the right of a heading (or Cmd-Enter on it) hides everything down to the next
   heading at its level or above. Folds are remembered per note, not written to the file;
   `#keep` sections stay folded in the next note.
 - **Session chips.** `[label](herdr://tab/<id>)` links show as chips with the tab's live name,
