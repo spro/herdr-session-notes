@@ -70,8 +70,9 @@ The helper saves only numeric limit data to `~/.claude/herdr-usage.json` (or und
 
 `scripts/session-note` (linked to `~/.local/bin` by the installer) lets an agent read and update
 the notes for the space its terminal is in: `show` (the newest note), `mine` (the items and
-sections that mention its tab, from all of the space's notes), `add --under`, `check`,
-`replace`, `undo`. Lines an agent names are looked for in the notes that link its tab and the
+sections that mention its tab, from all of the space's notes), `status`, `add --under`, `check`,
+`replace`, `undo`. `status` keeps one short `Status:` and `Next:` under a task, replacing the
+last ones, so the note says what's true now and what should happen next. Lines an agent names are looked for in the notes that link its tab and the
 newest note, so it still finds its to-dos after a new day's note starts; plain `add` writes
 to the newest note. Edits are small patches with a version
 check, and a copy of the note is saved to `~/notes/herdr/.history/` before each one.

@@ -11,6 +11,10 @@ them and follows edits live. "The note" is the newest one.
                                  space's notes: a list item and everything indented under
                                  it, or a heading's whole section
   session-note link              a link to this tab, to put in the note: [name](herdr://tab/<id>)
+  session-note status TASK TEXT [--next TEXT]
+                                 say where the item containing TASK stands and what should
+                                 happen next, in place of its last Status and Next (leaving
+                                 out --next clears it); TEXT can have more lines or bullets
   session-note add TEXT [--under ANCHOR] [--no-link]
                                  append lines at the end of the newest note, or at the end of
                                  the item or section whose line contains ANCHOR; a new
@@ -27,7 +31,7 @@ newest first; they must match in only one note.
 Edits take --version V (from show or mine) and are refused if the note changed since.
 Every edit first saves a copy to ~/notes/herdr/.history/. The front matter is never changed.
 """
-import fcntl, hashlib, json, os, re, shutil, subprocess, sys, tempfile, time, uuid
+import fcntl, hashlib, json, os, re, shutil, subprocess, sys, tempfile, textwrap, time, uuid
 from collections import Counter
 from contextlib import contextmanager
 
@@ -474,6 +478,42 @@ def cmd_add(args):
     save(path, old, "\n".join(lines) + "\n", expected)
 
 
+def labelled(label, text, pad):
+    """`text` as one "- Label: ..." bullet, with its further lines (or all its bullets) under it."""
+    lines = [l for l in text.split("\n") if l.strip()]
+    first = "" if LIST.match(lines[0]) else " " + lines.pop(0).strip()
+    rest = textwrap.dedent("\n".join(lines)).split("\n") if lines else []
+    return [f"{pad}- {label}:{first}"] + [f"{pad}  {l}" for l in rest]
+
+
+def cmd_status(args):
+    expected = option(args, "--version")
+    following = option(args, "--next")
+    if len(args) != 2 or not all(a.strip() for a in args) or (following and not following.strip()):
+        die("status needs text from the task's line and where it stands")
+    task, text = args
+    path, old = pick(require_identity(), task, "the task")
+    _, body = split(old)
+    lines = body.split("\n")
+    at = anchor_line(lines, task)
+    if not LIST.match(lines[at]):
+        die("that line isn't a list item")
+    # The task's own lines, then each item directly under it but the last Status and Next.
+    end, own, kept = item_end(lines, at), at + 1, []
+    while own < end and not LIST.match(lines[own]):
+        own += 1
+    i = own
+    while i < end:
+        j = min(item_end(lines, i), end) if LIST.match(lines[i]) else i + 1
+        if not re.match(r"^\s*[-*+]\s+(Status|Next):", lines[i]):
+            kept += lines[i:j]
+        i = j
+    pad = " " * (indent(lines[at]) + 2)
+    new = labelled("Status", text, pad) + (labelled("Next", following, pad) if following else [])
+    lines[own:end] = new + kept
+    save(path, old, "\n".join(lines), expected)
+
+
 def cmd_check(args, tick):
     expected = option(args, "--version")
     if len(args) != 1 or not args[0]:
@@ -541,8 +581,14 @@ RULE = """You’re in the Herdr app. Use session-note for notes and herdr-app fo
 The herdr CLI skill and HERDR_ENV check apply only to the terminal multiplexer.
 - Run session-note mine at startup and when notes are mentioned. If the sandbox blocks
   terminal labels, retry outside it. Use session-note show for the newest note.
-- Keep edits scoped to your work. Use session-note check "<task>" when done and
-  session-note add "- <finding>" --under "<task>" for decisions, findings or blockers.
+- Keep your task's status current: session-note status "<task>" "<where it stands>"
+  --next "<what should happen next, and who does it>". It replaces your last status, so say
+  what's true now, not what you did. Keep it short: usually a line, or a few sub-bullets
+  when that reads better. Update it when you finish, get blocked or need something.
+- Use session-note add "- <text>" --under "<task>" only for something worth keeping after
+  the status moves on, like a decision and why. Fix or remove lines of yours that are no
+  longer true with session-note replace, rather than adding a correction.
+- Keep edits scoped to your work. Use session-note check "<task>" when done.
 - Pass --version from mine or show with each edit. Reread and retry on conflicts."""
 
 
@@ -620,6 +666,7 @@ def main():
         if not who: die("not in a herdr terminal")
         print(link(who)); return
     if c == "add": return cmd_add(rest)
+    if c == "status": return cmd_status(rest)
     if c == "check": return cmd_check(rest, True)
     if c == "uncheck": return cmd_check(rest, False)
     if c == "replace": return cmd_replace(rest)

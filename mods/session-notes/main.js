@@ -1515,7 +1515,7 @@ export default class Notes extends View {
     if (parents.length) out.push(`Part of: ${parents.join(" › ")}`);
     if (children.length) out.push("Under it:", ...children);
     if (related.length) out.push(`Related sessions: ${related.join(", ")}`);
-    out.push("", "The note links this line to your tab: `session-note mine` shows it and `session-note show` the whole note. When it's done, tick it with `session-note check`, and add what you find under it.");
+    out.push("", "The note links this line to your tab: `session-note mine` shows it and `session-note show` the whole note. Keep where it stands and what's next short and current with `session-note status`, and tick it with `session-note check` when it's done.");
     return out.join("\n");
   }
 

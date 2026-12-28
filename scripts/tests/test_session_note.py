@@ -101,6 +101,15 @@ class SessionNote(unittest.TestCase):
         self.run_("add", "- [ ] next thing")
         self.assertIn("- [ ] next thing — [me](herdr://tab/tbME)", self.body("acme-2026-12-04.md"))
 
+    def test_status_replaces_the_last_one_and_leaves_other_lines(self):
+        self.note("acme-2026-12-01.md", f"# Mon\n\n- [ ] fix rounding {ME}\n  - only on Safari\n- [ ] other\n")
+        self.run_("status", "fix rounding", "found it\n- in tax.ts\n- and cart.ts", "--next", "Sean picks a fix")
+        self.assertIn(f"{ME}\n  - Status: found it\n    - in tax.ts\n    - and cart.ts\n  - Next: Sean picks a fix\n"
+                      "  - only on Safari\n- [ ] other\n", self.body("acme-2026-12-01.md"))
+        self.run_("status", "fix rounding", "- pushed\n- deployed")
+        self.assertIn(f"{ME}\n  - Status:\n    - pushed\n    - deployed\n  - only on Safari\n- [ ] other\n",
+                      self.body("acme-2026-12-01.md"))
+
     def test_undo_restores_the_note_edited_last(self):
         self.note("acme-2026-12-01.md", f"# Mon\n\n- [ ] fix rounding {ME}\n")
         self.note("acme-2026-12-04.md", "# Thu\n")
