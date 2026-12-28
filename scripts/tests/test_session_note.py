@@ -104,11 +104,18 @@ class SessionNote(unittest.TestCase):
     def test_status_replaces_the_last_one_and_leaves_other_lines(self):
         self.note("acme-2026-12-01.md", f"# Mon\n\n- [ ] fix rounding {ME}\n  - only on Safari\n- [ ] other\n")
         self.run_("status", "fix rounding", "found it\n- in tax.ts\n- and cart.ts", "--next", "Sean picks a fix")
-        self.assertIn(f"{ME}\n  - Status: found it\n    - in tax.ts\n    - and cart.ts\n  - Next: Sean picks a fix\n"
+        self.assertIn(f"{ME}\n  - Status: found it\n    - in tax.ts\n    - and cart.ts\n  - [ ] Next: Sean picks a fix\n"
                       "  - only on Safari\n- [ ] other\n", self.body("acme-2026-12-01.md"))
         self.run_("status", "fix rounding", "- pushed\n- deployed")
         self.assertIn(f"{ME}\n  - Status:\n    - pushed\n    - deployed\n  - only on Safari\n- [ ] other\n",
                       self.body("acme-2026-12-01.md"))
+
+    def test_a_next_step_keeps_its_tick_when_given_again(self):
+        self.note("acme-2026-12-01.md", f"# Mon\n\n- [ ] fix rounding {ME}\n")
+        self.run_("status", "fix rounding", "found it", "--next", "fix it", "--next", "deploy")
+        self.run_("check", "Next: fix it")
+        self.run_("status", "fix rounding", "fixed", "--next", "fix it", "--next", "deploy")
+        self.assertIn("  - [x] Next: fix it\n  - [ ] Next: deploy\n", self.body("acme-2026-12-01.md"))
 
     def test_mine_says_what_a_nested_todo_is_part_of(self):
         self.note("acme-2026-12-01.md", f"# Mon\n\n- [ ] checkout\n  - [ ] fix rounding {ME}\n")

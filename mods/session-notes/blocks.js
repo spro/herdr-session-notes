@@ -28,7 +28,7 @@ export function parse(body) {
     if ((m = /^(#{1,6})\s+(.*)$/.exec(line))) { out.push(block(`h${Math.min(3, m[1].length)}`, m[2].replace(/\s+#+\s*$/, "").trimEnd())); continue; }
     if (/^\s{0,3}([-*_])(\s*\1){2,}\s*$/.test(line)) { out.push(block("hr")); continue; }
     let item = null;
-    if ((m = /^(\s*)[-*+]\s+\[([ xX?])\]\s?(.*)$/.exec(line))) item = block("todo", m[3], { checked: /x/i.test(m[2]), ready: m[2] === "?", indent: indentOf(m[1]) });
+    if ((m = /^(\s*)[-*+]\s+\[([ xX?-])\]\s?(.*)$/.exec(line))) item = setMark(block("todo", m[3], { indent: indentOf(m[1]) }), m[2].toLowerCase());
     else if ((m = /^(\s*)[-*+]\s+(.*)$/.exec(line))) item = block("ul", m[2], { indent: indentOf(m[1]) });
     else if ((m = /^(\s*)\d+[.)]\s+(.*)$/.exec(line))) item = block("ol", m[2], { indent: indentOf(m[1]) });
     if (item) {
@@ -72,8 +72,13 @@ function startsBlock(line) {
   return /^\s*(```|~~~|#{1,6}\s|[-*+]\s|\d+[.)]\s|>|\|)/.test(line);
 }
 
-// A to-do's box: ticked, ready for you to check (an agent says it's done), or open.
-export const checkMark = (b) => (b.checked ? "x" : b.ready ? "?" : " ");
+// A to-do's box: "x" ticked, "-" dropped (closed without being done), "?" ready for you to check (an
+// agent says it's done), or " " open. `checked` covers both closed ones.
+export const checkMark = (b) => (b.dropped ? "-" : b.checked ? "x" : b.ready ? "?" : " ");
+export const setMark = (b, mark) => Object.assign(b, { checked: mark === "x" || mark === "-", dropped: mark === "-", ready: mark === "?" });
+
+// A next step an agent keeps under a task: a box to tick, but not a to-do of its own.
+export const isStep = (b) => b.type === "todo" && b.text.startsWith("Next:");
 
 export function serialize(blocks) {
   let out = "";
@@ -251,24 +256,23 @@ export function parentsOf(blocks, i) {
 }
 
 // A note's open to-dos: each with the item it's nested in, how many to-dos under it are ticked, and
-// the Status and Next an agent keeps under it. `within` says it's part of another open to-do.
+// the Status and next steps an agent keeps under it. `within` says it's part of another open to-do.
 export function openTasks(blocks) {
   const kept = new Set(keptRanges(blocks).flatMap(([i, j]) => Array.from({ length: j - i }, (_, n) => i + n)));
   return blocks.flatMap((b, i) => {
-    if (b.type !== "todo" || b.checked) return [];
+    if (b.type !== "todo" || b.checked || isStep(b)) return [];
     const up = parentsOf(blocks, i).map((k) => blocks[k]);
-    const under = blocks.slice(i + 1, itemEnd(blocks, i)), subs = under.filter((x) => x.type === "todo");
+    const under = blocks.slice(i + 1, itemEnd(blocks, i)), subs = under.filter((x) => x.type === "todo" && !isStep(x));
     // A label's text, or the bullets under it when it has none.
-    const labelled = (label) => {
-      const k = under.findIndex((x) => x.indent === under[0].indent && x.type === "ul" && x.text.startsWith(`${label}:`));
-      if (k < 0) return "";
-      return under[k].text.slice(label.length + 1).trim() || under.slice(k + 1, itemEnd(under, k)).map((x) => x.text).join("; ");
-    };
+    const labelled = (label) => under.flatMap((x, k) => (x.indent !== under[0].indent || !x.text.startsWith(`${label}:`) ? [] : [{
+      line: x.text, done: x.checked, box: x.type === "todo",
+      text: x.text.slice(label.length + 1).trim() || under.slice(k + 1, itemEnd(under, k)).map((y) => y.text).join("; "),
+    }]));
     return [{
       task: b.task, text: b.text, ready: Boolean(b.ready), keep: kept.has(i),
       parent: up.at(-1)?.text ?? null, within: up.some((x) => x.type === "todo" && !x.checked),
       under: subs.map((x) => x.text), done: subs.filter((x) => x.checked).length,
-      status: labelled("Status"), next: labelled("Next"),
+      status: labelled("Status")[0]?.text ?? "", steps: labelled("Next"),
     }];
   });
 }
@@ -284,7 +288,7 @@ export function takeOpen(blocks, note) {
   let told = false;
   for (let i = 0; i < blocks.length; i++) {
     const b = blocks[i];
-    if (b.type !== "todo" || b.checked || keep.has(i)) { kept.push(b); continue; }
+    if (b.type !== "todo" || b.checked || isStep(b) || keep.has(i)) { kept.push(b); continue; }
     const j = itemEnd(blocks, i), base = b.indent ?? 0;
     const up = parentsOf(blocks, i), root = blocks[up[0] ?? i].indent ?? 0;
     if (!told) { kept.push(block("p", note)); told = true; }

@@ -11,16 +11,18 @@ them and follows edits live. "The note" is the newest one.
                                  space's notes: a list item and everything indented under
                                  it, or a heading's whole section
   session-note link              a link to this tab, to put in the note: [name](herdr://tab/<id>)
-  session-note status TASK TEXT [--next TEXT]
+  session-note status TASK TEXT [--next STEP]...
                                  say where the item containing TASK stands and what should
-                                 happen next, in place of its last Status and Next (leaving
-                                 out --next clears it); TEXT can have more lines or bullets
+                                 happen next, in place of its last Status and Next steps;
+                                 TEXT can have more lines or bullets, and each STEP gets a
+                                 box to tick (the same STEP again keeps its tick)
   session-note add TEXT [--under ANCHOR] [--no-link]
                                  append lines at the end of the newest note, or at the end of
                                  the item or section whose line contains ANCHOR; a new
                                  top-level item gets this tab's link unless --no-link
   session-note check TEXT        mark the to-do containing TEXT ready for the user to check,
-                                 [?]; they tick it off (uncheck: back to open)
+                                 [?]; they tick it off (uncheck: back to open).
+                                 On a Next step, tick it
   session-note replace OLD NEW   replace OLD, which must appear exactly once
 ANCHOR, TEXT and OLD are looked for in the notes that link this tab and the newest note,
 newest first; they must match in only one note.
@@ -28,6 +30,8 @@ newest first; they must match in only one note.
   session-note --rule            how agents should use this (prints nothing outside herdr)
   session-note record PROVIDER [ID]  link a session to this tab (ID defaults to hook stdin)
   session-note context           for a prompt hook: this agent's parts when they changed
+  session-note stop              for a stop hook: after a long turn that left this tab's open
+                                 to-dos untouched, asks the agent once to update them
 
 Edits take --version V (from show or mine) and are refused if the note changed since.
 Every edit first saves a copy to ~/notes/herdr/.history/. The front matter is never changed.
@@ -41,6 +45,7 @@ HISTORY = os.path.join(ROOT, ".history")
 STATE = os.path.expanduser("~/.local/state/session-notes")
 FRONT = re.compile(r"^---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)")
 KEEP = 50
+LONG_TURN = 120  # seconds; shorter turns are mostly questions, not work on a to-do
 
 
 def die(msg, code=1):
@@ -476,7 +481,7 @@ def cmd_add(args):
     if not under and not nolink and LIST.match(new[0]) and f"herdr://tab/{who['tab']}" not in new[0]:
         new[0] = f"{new[0]} — {link(who)}"
     for i, line in enumerate(new):
-        if re.match(r"^\s*[-*+]\s+\[[ xX?]\]", line) and "<!--herdr-task:" not in line:
+        if re.match(r"^\s*[-*+]\s+\[[ xX?-]\](?!\s*Next:)", line) and "<!--herdr-task:" not in line:
             new[i] += f" <!--herdr-task:{uuid.uuid4().hex}-->"
     if under:
         at = anchor_line(lines, under)
@@ -495,7 +500,7 @@ def cmd_add(args):
 
 
 def labelled(label, text, pad):
-    """`text` as one "- Label: ..." bullet, with its further lines (or all its bullets) under it."""
+    """`text` as one "- {label}: ..." bullet, with its further lines (or all its bullets) under it."""
     lines = [l for l in text.split("\n") if l.strip()]
     first = "" if LIST.match(lines[0]) else " " + lines.pop(0).strip()
     rest = textwrap.dedent("\n".join(lines)).split("\n") if lines else []
@@ -504,48 +509,65 @@ def labelled(label, text, pad):
 
 def cmd_status(args):
     expected = option(args, "--version")
-    following = option(args, "--next")
-    if len(args) != 2 or not all(a.strip() for a in args) or (following and not following.strip()):
+    steps = []
+    while "--next" in args:
+        i = args.index("--next")
+        if i + 1 == len(args) or args[i + 1].startswith("--"):
+            die("--next needs a value")
+        steps.append(args[i + 1])
+        del args[i:i + 2]
+    if len(args) != 2 or not all(a.strip() for a in args + steps):
         die("status needs text from the task's line and where it stands")
     task, text = args
-    path, old = pick(require_identity(), task, "the task")
+    who = require_identity()
+    path, old = pick(who, task, "the task")
     _, body = split(old)
     lines = body.split("\n")
     at = anchor_line(lines, task)
     if not LIST.match(lines[at]):
         die("that line isn't a list item")
     # The task's own lines, then each item directly under it but the last Status and Next.
-    end, own, kept = item_end(lines, at), at + 1, []
+    end, own, kept, ticked = item_end(lines, at), at + 1, [], set()
     while own < end and not LIST.match(lines[own]):
         own += 1
     i = own
     while i < end:
         j = min(item_end(lines, i), end) if LIST.match(lines[i]) else i + 1
-        if not re.match(r"^\s*[-*+]\s+(Status|Next):", lines[i]):
+        m = re.match(r"^\s*[-*+]\s+(?:\[(.)\]\s+)?(?:Status|Next):", lines[i])
+        if not m:
             kept += lines[i:j]
+        elif m.group(1) in ("x", "X"):
+            ticked.add(lines[i][m.end():].strip())
         i = j
     pad = " " * (indent(lines[at]) + 2)
-    new = labelled("Status", text, pad) + (labelled("Next", following, pad) if following else [])
+    new = labelled("Status", text, pad)
+    for step in steps:
+        done = "x" if step.strip().split("\n")[0] in ticked else " "
+        new += labelled(f"[{done}] Next", step, pad)
     lines[own:end] = new + kept
     save(path, old, "\n".join(lines), expected)
+    settled(who)
 
 
 def cmd_check(args, ready):
     expected = option(args, "--version")
     if len(args) != 1 or not args[0]:
         die("check needs one quoted line of text from the to-do")
-    path, old = pick(require_identity(), args[0], "the to-do")
+    who = require_identity()
+    path, old = pick(who, args[0], "the to-do")
     _, body = split(old)
     lines = body.split("\n")
     i = anchor_line(lines, args[0])
-    m = re.match(r"^(\s*[-*+]\s+)\[([ xX?])\]", lines[i])
+    m = re.match(r"^(\s*[-*+]\s+)\[([ xX?-])\](\s*Next:)?", lines[i])
     if not m:
         die("that line isn't a to-do")
-    if ready and m.group(2) in "xX":
-        print("already ticked off")
+    if ready and m.group(2) in "xX-":
+        print("already ticked off or dropped")
         return
-    lines[i] = m.group(1) + ("[?]" if ready else "[ ]") + lines[i][m.end():]
+    step = m.group(3) or ""
+    lines[i] = m.group(1) + ("[ ]" if not ready else "[x]" if step else "[?]") + step + lines[i][m.end():]
     save(path, old, "\n".join(lines), expected)
+    settled(who)
 
 
 def cmd_replace(args):
@@ -601,14 +623,18 @@ The herdr CLI skill and HERDR_ENV check apply only to the terminal multiplexer.
 - Run session-note mine at startup and when notes are mentioned. If the sandbox blocks
   terminal labels, retry outside it. Use session-note show for the newest note.
 - Keep your task's status current: session-note status "<task>" "<where it stands>"
-  --next "<what should happen next, and who does it>". It replaces your last status, so say
-  what's true now, not what you did. Keep it short: usually a line, or a few sub-bullets
-  when that reads better. Update it when you finish, get blocked or need something.
+  --next "<what should happen next, and who does it>". Repeat --next for distinct steps. It
+  replaces your last status and steps, so say what's true now, not what you did. Keep it
+  short: usually a line, or a few sub-bullets when that reads better. Update it when you
+  finish, get blocked or need something.
+- Each next step has a box. When you do one, session-note check "Next: <step>" ticks it. One
+  the user ticked is done: act on it, then update the status with what's next now.
 - Use session-note add "- <text>" --under "<task>" only for something worth keeping after
   the status moves on, like a decision and why. Fix or remove lines of yours that are no
   longer true with session-note replace, rather than adding a correction.
 - For nested to-dos, keep one status on the parent. Give a nested one its own only when it's
-  separate work, like another agent's. Check a parent only once every to-do under it is [?] or [x].
+  separate work, like another agent's. Check a parent only once every to-do under it is [?], [x] or
+  [-] (dropped: the user decided against it). Next steps don't count.
 - Use session-note check "<task>" when done. It marks the to-do [?], ready for the user to
   check, and they tick it off. If they want more done on it, uncheck it while you work.
 - When the user gives you a new task here that isn't in the note, add it yourself with
@@ -649,6 +675,56 @@ def cmd_rule(provider="claude"):
     print(f"\nYour tab links as {link(who)}. Note: {path or 'none yet (add creates it)'}")
 
 
+def state_key(terminal):
+    return os.path.join(STATE, f"{os.environ.get('HC_SCOPE', 'x')}-{terminal}")
+
+
+def stale_mark(who):
+    """Exists while this tab's agent has stopped without updating its to-do; the to-dos dialog shows it."""
+    return os.path.join(ROOT, ".stale", who["tab"] or who["terminal"])
+
+
+def forget(path):
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+
+
+def settled(who):
+    """The agent just said where its to-do stands, so the stop hook has nothing to ask this turn."""
+    forget(state_key(who["terminal"]) + ".turn")
+    forget(stale_mark(who))
+
+
+def cmd_stop():
+    """For a Stop hook: asks once for a status when a long turn left this tab's open to-dos untouched."""
+    try:
+        again = json.load(sys.stdin).get("stop_hook_active")
+        with open(state_key(os.environ.get("HC_TERMINAL_ID")) + ".turn") as fh:
+            turn = json.load(fh)
+    except (ValueError, AttributeError, OSError):
+        return
+    if time.time() - turn["at"] < LONG_TURN:
+        return
+    who = me()
+    if not who:
+        return
+    part = "".join(x for _, _, x in all_mine(who, notes_for(who["space"])))
+    linked = mentions(who)
+    tasks = [l for l in part.split("\n") if re.match(r"^\s*[-*+]\s+\[ \]", l) and linked.search(l)]
+    if not tasks or version(part) != turn["part"]:
+        return forget(stale_mark(who))
+    if again:
+        os.makedirs(os.path.dirname(stale_mark(who)), exist_ok=True)
+        open(stale_mark(who), "w").close()
+        return
+    print(json.dumps({"decision": "block", "reason":
+        "Your open to-do in the session note hasn't been updated this turn. If its status or next steps changed, "
+        "run session-note status (or check, if it's done). If what's there is still right, run the same status again "
+        "to confirm it. Then stop, without repeating your last message."}))
+
+
 def cmd_context():
     """For a UserPromptSubmit hook: this agent's parts of the note, when they changed."""
     who = me()
@@ -657,8 +733,11 @@ def cmd_context():
     found = all_mine(who, notes_for(who["space"]))
     part = "".join(f"({p}, version {version(t)})\n{x}\n" for p, t, x in found) if len(found) > 1 else (found[0][2] if found else None)
     path, text = (found[0][0], found[0][1]) if found else (None, "")
-    key = os.path.join(STATE, f"{os.environ.get('HC_SCOPE', 'x')}-{who['terminal']}")
+    key = state_key(who["terminal"])
     digest = version(part or "")
+    os.makedirs(STATE, exist_ok=True)
+    with open(key + ".turn", "w") as fh:  # What the note said as this turn began, for the stop hook.
+        json.dump({"at": time.time(), "part": version("".join(x for _, _, x in found))}, fh)
     try:
         with open(key) as fh:
             seen = fh.read().strip()
@@ -666,7 +745,6 @@ def cmd_context():
         seen = None
     if seen == digest:
         return
-    os.makedirs(STATE, exist_ok=True)
     with open(key, "w") as fh:
         fh.write(digest)
     if part and len(found) > 1:
@@ -684,6 +762,7 @@ def main():
     if c == "--rule": return cmd_rule(*rest)
     if c == "record" and rest: return record(me(), *rest)
     if c == "context": return cmd_context()
+    if c == "stop": return cmd_stop()
     if c == "path":
         _, path = need_note(); print(path); return
     if c == "show": return cmd_show()

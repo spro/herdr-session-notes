@@ -16,7 +16,9 @@ also replaces Herdr's Spaces and Agents lists with one list of every space and i
   lists every space's open to-dos with their next step, grouped by space: what needs you first, then
   what's not started, where an agent stopped, and what's running. Click one to go to its line, or its
   status to open the session. Nested to-dos count toward their parent ("2 of 5 done") and get their
-  own row only when they're ready to check or have their own session.
+  own row only when they're ready to check or have their own session. Tick, reopen or drop a to-do
+  there (dropped is `[-]`: closed without being done), tick a next step, or press **Continue** to
+  ask a stopped session to go on from its next steps.
 - **Session chips.** `[label](herdr://tab/<id>)` links show as chips with the tab's live name,
   its program icon and status ("working 12m", "needs you", "done", "idle"). Click to open.
   The header counts the linked sessions that need you; click it to go to the next one.
@@ -78,7 +80,7 @@ The helper saves only numeric limit data to `~/.claude/herdr-usage.json` (or und
 `scripts/session-note` (linked to `~/.local/bin` by the installer) lets an agent read and update
 the notes for the space its terminal is in: `show` (the newest note), `mine` (the items and
 sections that mention its tab, from all of the space's notes), `status`, `add --under`, `check`,
-`replace`, `undo`. `status` keeps one short `Status:` and `Next:` under a task, replacing the
+`replace`, `undo`. `status` keeps one short `Status:` and any `Next:` steps under a task, replacing the
 last ones, so the note says what's true now and what should happen next. `check` marks a to-do ready for
 you, and agents are told to add to-dos for new tasks you give them mid-session. Lines an agent names are looked for in the notes that link its tab and the
 newest note, so it still finds its to-dos after a new day's note starts; plain `add` writes
@@ -89,7 +91,9 @@ edits and 50 undo backups per note. Older backups with only a filename are eligi
 undo when that filename is unique in the space and the saved space ID matches.
 `session-note --rule` prints the instructions for agents; for Claude Code, run it from a
 SessionStart hook, and `session-note context` from a UserPromptSubmit hook to show an agent
-its parts of the note when they change. Codex takes the same two hooks in `~/.codex/hooks.json`
+its parts of the note when they change. A Stop hook running `session-note stop` asks an agent once
+to update its to-do when a turn of two minutes or more left it untouched; if it still doesn't, the
+to-dos dialog says its status may be out of date. Codex takes the same two hooks in `~/.codex/hooks.json`
 (same format as Claude's `hooks` setting); use `session-note --rule codex` for Codex.
 Codex asks you to trust new hooks before it runs them.
 

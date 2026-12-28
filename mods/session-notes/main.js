@@ -10,7 +10,7 @@ import {
 } from "herdr";
 import * as fs from "fs/promises";
 import { dump, selftest } from "./selftest.js";
-import { parse, serialize, checkMark, shortcut, block, blockKey, merge3, takeOpen, takeKept, sectionEnd, foldedAway, parentsOf, openTasks, MAX_INDENT, LIST, TEXT } from "./blocks.js";
+import { parse, serialize, checkMark, setMark, isStep, itemEnd, shortcut, block, blockKey, merge3, takeOpen, takeKept, sectionEnd, foldedAway, parentsOf, openTasks, MAX_INDENT, LIST, TEXT } from "./blocks.js";
 
 const ROOT = () => `${home()}/notes/herdr`;
 const FRONT = /^---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/;
@@ -330,7 +330,6 @@ export default class Notes extends View {
     if (!checking()) cx.timer.every(30000, (cx) => {
       if (window()?.visible === false) return;
       if (this.part === "sessions") this.refreshUsage(cx);
-      if (this.part) this.scan().then(() => cx.notify());
       cx.notify();
     });
     this.notes = [];        // every note: { path, space, dir, date, seq, dated, open, first, tasks }
@@ -340,7 +339,8 @@ export default class Notes extends View {
     if (props()?.part === "todos") {
       this.part = "todos";
       this.loading = true;
-      if (!checking()) cx.spawn(async (cx) => { await this.scan(); this.loading = false; cx.notify(); });
+      this.acted = new Map(); // to-dos closed here, still shown so they can be undone: task or text -> row
+      this.watchNotes(cx);
       return;
     }
     // The sessions sidebar (the session-notes-sidebar layout puts this mod there with part: "sessions").
@@ -350,7 +350,7 @@ export default class Notes extends View {
       this.sideScroll = ScrollHandle.new();
       this.usage = [];
       if (!checking()) this.refreshUsage(cx);
-      if (!checking()) cx.spawn(async (cx) => { await this.scan(); cx.notify(); });
+      this.watchNotes(cx);
       return;
     }
     this.spaceId = null;
@@ -396,6 +396,20 @@ export default class Notes extends View {
 
   // ---------- files ----------
 
+  // For the sidebar and the to-dos dialog: reads every note, and again whenever one changes.
+  watchNotes(cx) {
+    if (checking()) return;
+    cx.spawn(async (cx) => {
+      for (let ok = true; ok;) {
+        const watch = watchFolder(ROOT());
+        await this.scan();
+        this.loading = false;
+        cx.notify();
+        ok = await watch.then(() => true, () => false);
+      }
+    });
+  }
+
   async scan() {
     const notes = [];
     const walk = async (dir, depth) => {
@@ -412,17 +426,19 @@ export default class Notes extends View {
           // a dated note from the same day.
           const m = DATED.exec(e.name);
           const date = m?.[1] ?? ymd(new Date((await fileTimes(p)).made || Date.now()));
-          const open = (body.match(/^\s*[-*+]\s+\[[ ?]\]/gm) ?? []).length;
+          const tasks = openTasks(parse(body));
           // Its first line past the title, as plain text, for the date list.
           const first = (body.match(/^(?!#\s)(?=.*\S).+$/m)?.[0] ?? "").replace(/ <!--herdr-task:[^>]+-->$/, "")
-            .replace(/^\s*(#+\s*|[-*+]\s+(\[[ xX?]\]\s*)?|\d+[.)]\s+|>\s*)/, "").replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
+            .replace(/^\s*(#+\s*|[-*+]\s+(\[[ xX?-]\]\s*)?|\d+[.)]\s+|>\s*)/, "").replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
             .replace(/(\*\*|__|~~|`)(.+?)\1/g, "$2").replace(/(^|\W)[*_](\S.*?)[*_](?=\W|$)/g, "$1$2").trim();
-          notes.push({ path: p, dir, space, date, seq: m ? Number(m[2] ?? 1) : 0, dated: Boolean(m), open, first, tasks: open ? openTasks(parse(body)) : [] });
+          notes.push({ path: p, dir, space, date, seq: m ? Number(m[2] ?? 1) : 0, dated: Boolean(m), open: tasks.length, first, tasks });
         }
       }
     };
     await walk(ROOT(), 0);
     this.notes = notes;
+    // Tabs whose agent stopped after a long turn without updating its to-do (see `session-note stop`).
+    this.stale = new Set(await fs.readdir(`${ROOT()}/.stale`).catch(() => []));
     // Each space's notes, newest first; `index` keeps the newest, the one a space opens on.
     this.bySpace = new Map();
     const newest = [...notes].sort((a, b) => b.date.localeCompare(a.date) || b.seq - a.seq || a.path.localeCompare(b.path));
@@ -612,7 +628,7 @@ export default class Notes extends View {
     this.syncFields();
     const seen = new Set();
     for (const b of this.blocks) {
-      if (b.type !== "todo") continue;
+      if (b.type !== "todo" || isStep(b)) continue;
       if (!b.task || seen.has(b.task)) b.task = Date.now().toString(36) + "-" + Math.random().toString(36).slice(2);
       seen.add(b.task);
     }
@@ -1483,10 +1499,15 @@ export default class Notes extends View {
     const ask = plainText(from === i ? text.replace(hit.md, " ") : text).trim();
     if (!ask) return;
     const msg = from === i ? ask : `${ask}\n\n(From my session note, under "${plainText(this.blocks[from].text.replace(hit.md, " ")).trim()}".)`;
-    const name = hit.r.title || "the session";
+    this.sendTo(hit.r, msg, ask, cx);
+  }
+
+  // Sends a message to a session's agent, and says so with the first words of `about`.
+  sendTo(r, msg, about, cx) {
+    const name = r.title || "the session", to = r.agent.address;
     cx.spawn(async (cx) => {
-      const r = await exec("hc", ["send", hit.r.agent.address, msg]).catch((e) => ({ code: 1, stderr: String(e) }));
-      if (r.code === 0) notify({ title: `Sent to ${name}`, body: ask.slice(0, 120), level: "success" });
+      const r = await exec("hc", ["send", to, msg]).catch((e) => ({ code: 1, stderr: String(e) }));
+      if (r.code === 0) notify({ title: `Sent to ${name}`, body: about.slice(0, 120), level: "success" });
       else notify({ title: `Couldn't send to ${name}`, body: (r.stderr || r.stdout || "").trim().slice(0, 200), level: "error" });
       cx.notify();
     });
@@ -1531,7 +1552,7 @@ export default class Notes extends View {
     if (parents.length) out.push(`Part of: ${parents.join(" › ")}`);
     if (children.length) out.push("Under it:", ...children);
     if (related.length) out.push(`Related sessions: ${related.join(", ")}`);
-    out.push("", "The note links this line to your tab: `session-note mine` shows it and `session-note show` the whole note. Keep where it stands and what's next short and current with `session-note status`, and mark it ready for me with `session-note check` when it's done.");
+    out.push("", "The note links this line to your tab: `session-note mine` shows it and `session-note show` the whole note. Keep where it stands and its next steps short and current with `session-note status`, and mark it ready for me with `session-note check` when it's done.");
     return out.join("\n");
   }
 
@@ -1607,8 +1628,7 @@ export default class Notes extends View {
   }
 
   toggle(b, cx) {
-    b.checked = !b.checked;
-    b.ready = false;
+    setMark(b, b.checked ? " " : "x");
     this.changed(cx);
   }
 
@@ -1773,7 +1793,7 @@ export default class Notes extends View {
       .child(child);
     if (b.type === "ul") return box(div().size(5).rounded(3).bg(t.foreground));
     if (b.type === "ol") return box(div().text_size(SIZE.ol).text_color(t.muted).child(`${number}.`));
-    if (b.type === "todo") return box(this.checkbox(t, Boolean(b.checked), 15, b.ready).id(`check-${b.id}`).cursor_pointer()
+    if (b.type === "todo") return box(this.checkbox(t, checkMark(b), 15).id(`check-${b.id}`).cursor_pointer()
       .when(Boolean(b.ready), (el) => el.tooltip("Ready for you to check"))
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_click((_e, cx) => { cx.stop_propagation(); this.toggle(b, cx); }));
@@ -2142,15 +2162,17 @@ export default class Notes extends View {
         for (const s of own) shown.add(s.id);
         rows.push({ ...x, state, space, note, lead });
       }
+      // Ones you closed here stay, ticked, until the dialog closes.
+      for (const [key, x] of this.acted) if (x.space.id === space.id && !rows.some((r) => (r.task ?? r.text) === key)) rows.push(x);
       // Sessions waiting on you that no open to-do links.
       for (const tab of space.tabs) {
         if (tab.status === "blocked" && !shown.has(tab.id)) rows.push({ text: tabLabel(tab), state: "needs", space, lead: { kind: "tab", id: tab.id, r: resolve("tab", tab.id) } });
       }
       rows.sort((a, b) => ORDER.indexOf(a.state) - ORDER.indexOf(b.state));
-      return { space, rows, needs: rows.filter((x) => x.state === "needs").length };
+      return { space, rows, needs: rows.filter((x) => x.state === "needs" && !x.mark).length };
     });
     // Spaces with something for you come first, otherwise in the sidebar's order.
-    return groups.filter((g) => g.rows.length).sort((a, b) => (b.needs > 0) - (a.needs > 0));
+    return groups.filter((g) => g.rows.length).sort((a, b) => (b.rows[0].state === "needs") - (a.rows[0].state === "needs"));
   }
 
   // Opens a to-do where it is: its space, then its line. The tab bar and the notes panel each read
@@ -2160,6 +2182,47 @@ export default class Notes extends View {
     if (!x.note) return open(x.lead.kind, x.lead.id);
     setShared("notes.jump", { at: Date.now(), space: x.space.id, path: x.note.path, task: x.task, text: x.text });
     run("space.select", { id: x.space.id });
+  }
+
+  // Changes a to-do in its note's file: `change` gets the note's blocks and the to-do's index.
+  editTask(x, change, cx, after) {
+    const edit = async () => {
+      const text = await readTextFile(x.note.path);
+      const { front, body } = splitFront(text);
+      const blocks = parse(body);
+      const i = blocks.findIndex((b) => b.type === "todo" && (x.task ? b.task === x.task : b.text === x.text));
+      if (i < 0) throw new Error("It isn't in its note any more.");
+      change(blocks, i);
+      await writeTextFile(x.note.path, front + serialize(blocks), text);
+    };
+    cx.spawn(async (cx) => {
+      // Someone else's edit in between fails the write: read it again, once.
+      try { await edit().catch(edit); after?.(); await this.scan(); }
+      catch (e) { notify({ title: "Couldn't change the to-do", body: String(e?.message ?? e), level: "error" }); }
+      cx.notify();
+    });
+  }
+
+  markTask(x, mark, cx) {
+    const key = x.task ?? x.text;
+    this.editTask(x, (blocks, i) => setMark(blocks[i], mark), cx,
+      () => { if (mark === "x" || mark === "-") this.acted.set(key, { ...x, mark }); else this.acted.delete(key); });
+  }
+
+  tickStep(x, step, cx) {
+    this.editTask(x, (blocks, i) => {
+      const b = blocks.slice(i + 1, itemEnd(blocks, i)).find((b) => isStep(b) && b.text === step.line);
+      if (b) setMark(b, step.done ? " " : "x");
+    }, cx);
+  }
+
+  // Asks a stopped session to go on with a to-do, from its open next steps.
+  continueTask(x, words, cx) {
+    const steps = x.steps.filter((s) => !s.done).map((s) => `- ${plainText(s.text)}`);
+    const msg = [`Continue with this to-do from my session note: "${words(x.text)}".`,
+      ...(steps.length ? ["Next:", ...steps] : []),
+      "If a step is mine to do, or it's no longer needed, tell me instead. Update its status when you stop."].join("\n");
+    this.sendTo(x.lead.r, msg, words(x.text), cx);
   }
 
   // In the notes panel: takes a request to go to a to-do, once its space is the one shown.
@@ -2186,19 +2249,31 @@ export default class Notes extends View {
     const groups = this.todosBySpace();
     const words = (md) => plainText(md.replace(LINK, "")).replace(/\s*—\s*$/, "").trim();
     const row = (x, k) => {
-      const l = x.lead, next = x.next || x.status;
-      const about = [x.parent && `Part of ${words(x.parent)}`, x.under?.length ? `${x.done} of ${x.under.length} done` : ""].filter(Boolean).join(" · ");
+      const l = x.lead, stopped = x.state === "stopped" && !x.mark;
+      const action = (name, tip, act, strong) => div().id(`todo-${name}-${x.space.id}-${k}`).px(5).py(1).rounded(4).cursor_pointer()
+        .text_color(strong ? t.foreground : t.dim).hover((s) => s.bg(t.raised).text_color(t.foreground)).tooltip(tip)
+        .on_click((_e, cx) => { cx.stop_propagation(); act(cx); }).child(name);
+      const about = [stopped && this.stale?.has(l?.id) && "Status may be out of date", x.parent && `Part of ${words(x.parent)}`, x.under?.length ? `${x.done} of ${x.under.length} done` : ""].filter(Boolean).join(" · ");
       return h_flex().id(`todo-${x.space.id}-${k}`).px(10).py(7).gap(9).items_start().rounded(6).cursor_pointer()
         .hover((s) => s.bg(t.hover))
         .on_click((_e, cx) => this.openTask(x))
-        .child(div().pt(3).w(14).flex_none().child(x.note ? this.checkbox(t, false, 14, x.ready) : this.statusIcon(t, "blocked", 8)))
+        .child(!x.note ? div().pt(6).w(14).flex_none().child(this.statusIcon(t, "blocked", 8))
+          : div().id(`todo-box-${x.space.id}-${k}`).pt(3).w(14).flex_none().tooltip(x.mark ? "Reopen" : "Tick off")
+            .on_click((_e, cx) => { cx.stop_propagation(); this.markTask(x, x.mark ? (x.ready ? "?" : " ") : "x", cx); })
+            .child(this.checkbox(t, x.mark ?? (x.ready ? "?" : " "), 14)))
         .child(v_flex().flex_1().min_w(0).gap(2)
-          .child(div().w_full().text_size(13.5).text_color(t.foreground).child(words(x.text) || "Untitled"))
-          .when(Boolean(next), (el) => el.child(div().w_full().text_size(12).text_color(t.muted).child(`${x.next ? "Next: " : ""}${plainText(next)}`)))
+          .child(div().w_full().text_size(13.5).text_color(x.mark ? t.dim : t.foreground).child(words(x.text) || "Untitled"))
+          .when(!x.mark && !x.steps?.length && Boolean(x.status), (el) => el.child(div().w_full().text_size(12).text_color(t.muted).child(plainText(x.status))))
+          .children(x.mark ? [] : (x.steps ?? []).map((s, n) => h_flex().id(`todo-step-${x.space.id}-${k}-${n}`).w_full().gap(6).items_start().text_size(12).text_color(s.done ? t.dim : t.muted)
+            .when(s.box, (el) => el.child(div().id(`todo-step-box-${x.space.id}-${k}-${n}`).pt(2).flex_none().tooltip(s.done ? "Reopen this step" : "This step is done")
+              .on_click((_e, cx) => { cx.stop_propagation(); this.tickStep(x, s, cx); })
+              .child(this.checkbox(t, s.done ? "x" : " ", 12))))
+            .child(div().flex_1().min_w(0).child(`Next: ${plainText(s.text)}`))))
           .when(Boolean(about), (el) => el.child(div().w_full().truncate().text_size(11.5).text_color(t.dim).child(about))))
-        .child(h_flex().flex_none().pt(2).gap(6).items_center().text_size(11.5).text_color(t.dim)
-          .when(Boolean(x.ready), (el) => el.child(div().text_color(t.accent).font_medium().child("ready to check")))
-          .when(!l && !x.ready, (el) => el.child("not started"))
+        .child(v_flex().flex_none().pt(2).gap(2).items_end().text_size(11.5).text_color(t.dim).child(h_flex().gap(6).items_center()
+          .when(Boolean(x.mark), (el) => el.child(x.mark === "-" ? "dropped" : "done"))
+          .when(Boolean(x.ready) && !x.mark, (el) => el.child(div().text_color(t.accent).font_medium().child("ready to check")))
+          .when(!l && !x.ready && !x.mark, (el) => el.child("not started"))
           .when(Boolean(l), (el) => el.child(h_flex().id(`todo-tab-${x.space.id}-${k}`).gap(5).px(5).py(1).items_center().rounded(4)
             .hover((s) => s.bg(t.raised).text_color(t.foreground)).tooltip(l.r ? "Open the session" : "Closed: go to the to-do to resume it")
             .on_click((_e, cx) => {
@@ -2209,7 +2284,12 @@ export default class Notes extends View {
               open(l.kind, l.id);
             })
             .child(this.statusIcon(t, l.r?.status ?? null, 6))
-            .child(div().when(l.r?.status === "blocked", (el) => el.text_color(t.blocked)).child(chipStatus(l.r) || "open")))));
+            .child(div().when(l.r?.status === "blocked", (el) => el.text_color(t.blocked)).child(chipStatus(l.r) || "open")))))
+          .when(Boolean(x.note), (el) => el.child(h_flex().gap(2)
+            .when(stopped && Boolean(l?.r?.agent?.address), (el) => el.child(action("Continue", "Ask the session to go on with this", (cx) => this.continueTask(x, words, cx), true)))
+            .when(Boolean(x.ready) && !x.mark, (el) => el.child(action("Reopen", "Not done yet", (cx) => this.markTask(x, " ", cx))))
+            .when(!x.mark, (el) => el.child(action("Drop", "Close it without doing it", (cx) => this.markTask(x, "-", cx))))
+            .when(Boolean(x.mark), (el) => el.child(action("Undo", "Put it back", (cx) => this.markTask(x, x.ready ? "?" : " ", cx)))))));
     };
     return v_flex().id("notes-todos").size_full().min_h(0).text_color(t.foreground)
       .child(h_flex().flex_none().h(44).px(20).items_center().border_b(1).border_color(t.border).font_semibold().text_size(14).child("To-dos"))
@@ -2274,15 +2354,16 @@ export default class Notes extends View {
         localStorage.setItem("moveTodos", String(this.moveTodos));
         cx.notify();
       })
-      .child(this.checkbox(t, this.moveTodos, 13))
+      .child(this.checkbox(t, this.moveTodos ? "x" : " ", 13))
       .child(`Move ${count} to-do${count === 1 ? "" : "s"}`);
   }
 
-  checkbox(t, checked, size, ready = false) {
+  // mark: as in checkMark.
+  checkbox(t, mark, size) {
     return div().size(size).flex_none().rounded(4).flex().items_center().justify_center()
-      .border(1.5).border_color(checked || ready ? t.accent : t.input)
-      .when(ready && !checked, (el) => el.child(div().text_size(size - 4).font_bold().text_color(t.accent).child("?")))
-      .when(checked, (el) => el.bg(t.accent)
+      .border(1.5).border_color(mark === "x" || mark === "?" ? t.accent : t.input)
+      .when(mark === "?" || mark === "-", (el) => el.child(div().text_size(size - 4).font_bold().text_color(mark === "?" ? t.accent : t.dim).child(mark === "?" ? "?" : "–")))
+      .when(mark === "x", (el) => el.bg(t.accent)
         .child(div().text_size(size - 4).font_bold().text_color(t.accent_foreground).child("✓")));
   }
 

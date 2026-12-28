@@ -17,9 +17,16 @@ test("a normalized note comes back unchanged", () => {
 });
 
 test("open to-dos carry their parent, progress and next step", () => {
-  const [a, b] = openTasks(parse("- [ ] a\n  - Status:\n    - x\n    - y\n  - Next: go\n  - [?] b\n    - Next: look\n  - [x] c\n"));
-  assert.deepEqual([a.status, a.next, a.done, a.under.length, a.within], ["x; y", "go", 1, 2, false]);
-  assert.deepEqual([b.parent, b.next, b.ready, b.within], ["a", "look", true, true]);
+  const [a, b] = openTasks(parse("- [ ] a\n  - Status:\n    - x\n    - y\n  - [ ] Next: go\n  - [x] Next: went\n  - [?] b\n    - Next: look\n  - [x] c\n"));
+  assert.deepEqual([a.status, a.steps.map((s) => [s.text, s.done]), a.done, a.under.length, a.within], ["x; y", [["go", false], ["went", true]], 1, 2, false]);
+  assert.deepEqual([b.parent, b.steps[0].text, b.ready, b.within], ["a", "look", true, true]);
+});
+
+test("dropped to-dos and a ticked one's next steps stay behind", () => {
+  const md = "- [-] dropped\n- [x] done\n  - [ ] Next: moot\n";
+  assert.equal(round(md), md);
+  assert.equal(takeOpen(parse(md), "moved").moved.length, 0);
+  assert.equal(openTasks(parse(md)).length, 0);
 });
 
 test("a folded heading hides everything up to the next heading at its level", () => {
