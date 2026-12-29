@@ -2146,6 +2146,11 @@ export default class Notes extends View {
 
   // ---------- every space's open to-dos ----------
 
+  // Each new note copies #keep lines. Only the newest copy counts in the dialog and sidebar.
+  currentTasks(note) {
+    return note.path === this.index.get(note.space) ? note.tasks : note.tasks.filter((x) => !x.keep);
+  }
+
   // What to do next, by space: each space's open to-dos, what waits on you first, then what's not
   // started, where an agent stopped, and what's running. A nested one shows on its own only when it's
   // ready to check or has its own session; otherwise the to-do it's part of stands for it.
@@ -2154,9 +2159,7 @@ export default class Notes extends View {
     const sessions = (md) => [...md.matchAll(LINK)].filter((m) => m[3] !== "space").map((m) => ({ kind: m[3], id: m[4], r: resolve(m[3], m[4]) }));
     const groups = spaces().map((space) => {
       const rows = [], shown = new Set();
-      for (const note of this.bySpace.get(space.id) ?? []) for (const x of note.tasks) {
-        // Each new note takes a copy of the #keep lines, so only the newest note's count.
-        if (x.keep && note.path !== this.index.get(space.id)) continue;
+      for (const note of this.bySpace.get(space.id) ?? []) for (const x of this.currentTasks(note)) {
         const own = sessions(x.text), all = [...own, ...x.under.flatMap(sessions)];
         if (x.within && !x.ready && !own.length) continue;
         const has = (list, status) => list.find((s) => s.r?.status === status);
@@ -2416,7 +2419,7 @@ export default class Notes extends View {
 
   // The sidebar's way into the to-dos dialog, with how many are ready for you to check.
   todosRow(t) {
-    const ready = spaces().flatMap((s) => this.bySpace.get(s.id) ?? []).flatMap((n) => n.tasks).filter((x) => x.ready).length;
+    const ready = spaces().flatMap((s) => this.bySpace.get(s.id) ?? []).flatMap((n) => this.currentTasks(n)).filter((x) => x.ready).length;
     return h_flex().id("sessions-todos").h(28).flex_none().mt(4).mx(8).px(9).gap(8).items_center().rounded(7).cursor_pointer()
       .text_size(12.5).text_color(t.muted).hover((x) => x.bg(t.hover).text_color(t.foreground))
       .on_click(() => openTodos())

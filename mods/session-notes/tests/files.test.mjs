@@ -1,6 +1,7 @@
 import { register } from "node:module";
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { openTasks, parse } from "../blocks.js";
 import { io } from "./fixtures/native.mjs";
 register("./fixtures/loader.mjs", import.meta.url);
 const { default: Notes } = await import("../main.js");
@@ -25,6 +26,16 @@ function editor() {
   view.setText(files.get("today"));
   return { view, files, cx };
 }
+
+test("ready counts ignore older #keep copies but retain ordinary tasks", () => {
+  const { view } = editor();
+  view.index = new Map([["a", "today"]]);
+  const ready = (path, body) => view.currentTasks({ path, space: "a", tasks: openTasks(parse(body)) })
+    .filter((x) => x.ready).map((x) => x.text);
+  assert.deepEqual(ready("yesterday", "- [?] older\n- [?] review #keep\n"), ["older"]);
+  assert.deepEqual(ready("today", "- [?] review #keep\n"), ["review #keep"]);
+  assert.deepEqual(ready("today", "- [x] review #keep\n"), []);
+});
 
 test("typing during a save leaves newer edits pending", async () => {
   const { view, cx } = editor();
