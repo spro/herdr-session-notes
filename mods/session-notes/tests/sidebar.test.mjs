@@ -24,3 +24,10 @@ test("only a different tab in the same space triggers a reorder", () => {
   view.press = { id: space.id };
   assert.equal(view.tabDrop(space, last), null);
 });
+
+test("spaces are grouped by machine in Herdr's order", () => {
+  const view = new Notes();
+  const a = { id: "a", machine: null }, b = { id: "b" }, c = { id: "c", machine: "vps" };
+  assert.deepEqual(view.byMachine([a, b, c]), [{ machine: null, spaces: [a, b] }, { machine: "vps", spaces: [c] }]);
+  assert.deepEqual(view.byMachine([]), []);
+});

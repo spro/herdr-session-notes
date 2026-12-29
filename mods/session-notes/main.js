@@ -5,7 +5,7 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex, v_flex, EditorState, Editor, TextView, TextareaState, Textarea, ScrollHandle } from "gpui-base";
 import {
-  spaces, agents, panes, focused, theme, settings, run, exec, home, appHome, checking, knownAgents, notify,
+  spaces, machines, agents, panes, focused, theme, settings, run, exec, home, appHome, checking, knownAgents, notify,
   readTextFile, writeTextFile as writeFile, watchFolder, window, nextCommand, props, openOverlay, closeOverlay, shared, setShared, layout,
 } from "herdr";
 import * as fs from "fs/promises";
@@ -1927,29 +1927,60 @@ export default class Notes extends View {
     });
   }
 
+  // Spaces by the machine they're on, in Herdr's order: this computer first (machine: null).
+  byMachine(all) {
+    const groups = new Map();
+    for (const s of all) {
+      const m = s.machine ?? null;
+      if (!groups.has(m)) groups.set(m, []);
+      groups.get(m).push(s);
+    }
+    return [...groups].map(([machine, list]) => ({ machine, spaces: list }));
+  }
+
+  // The heading over a machine's spaces, with a line above it when it follows another machine's.
+  machineHead(t, machine, first) {
+    const offline = machine && machines().find((m) => m.name === machine)?.layout === "unavailable";
+    return v_flex().id(`sessions-machine-${machine ?? "local"}`).flex_none()
+      .when(!first, (el) => el.mt(10).pt(8).border_t_1().border_color(t.border))
+      .child(h_flex().h(26).px(8).gap(9).items_center().text_size(12).text_color(t.foreground)
+        .child(h_flex().w(15).flex_none().justify_center().child(svg(`mods/workspace-chrome/${machine ? "server" : "monitor"}.svg`).size(14).flex_none().text_color(t.muted)))
+        .child(div().flex_1().min_w(0).truncate().font_semibold().child(machine ?? "This computer"))
+        .when(Boolean(offline), (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child("offline"))));
+  }
+
   sessionsView(t) {
     const all = spaces();
+    const groups = this.byMachine(all);
+    const split = groups.length > 1; // Only one machine: no headings.
     const node = (function find(n) { if (n?.id === "sidebar") return n; for (const c of n?.children ?? []) { const f = find(c); if (f) return f; } return null; })(layout());
     const narrow = typeof node?.size?.px === "number" && node.size.px < 160;
     const fill = (s) => spaceColor(t, s);
     const waiting = all.flatMap((s) => s.tabs.filter((x) => x.status === "blocked").map((x) => ({ s, x })));
     if (narrow) {
       return v_flex().size_full().min_h(0).items_center().pt(6).gap(4)
-        .children(all.map((s) => h_flex().id(`rail-${s.id}`).size(26).flex_none().items_center().justify_center().rounded(6).cursor_pointer()
-          .when(s.active, (el) => el.bg(t.selected ?? t.raised)).hover((x) => x.bg(t.hover)).tooltip(s.name)
-          .on_click(() => run("space.select", { id: s.id }))
-          .on_mouse_down("right", () => this.spaceMenu(s))
-          .child(s.status ? this.statusIcon(t, s.status, 8) : div().size(9).rounded(3).bg(fill(s)))));
+        .children(groups.flatMap((g, i) => [
+          ...(split ? [v_flex().id(`rail-machine-${g.machine ?? "local"}`).w(26).flex_none().items_center().py(4).tooltip(g.machine ?? "This computer")
+            .when(i > 0, (el) => el.mt(4).pt(8).border_t_1().border_color(t.border))
+            .child(svg(`mods/workspace-chrome/${g.machine ? "server" : "monitor"}.svg`).size(14).flex_none().text_color(t.dim))] : []),
+          ...g.spaces.map((s) => h_flex().id(`rail-${s.id}`).size(26).flex_none().items_center().justify_center().rounded(6).cursor_pointer()
+            .when(s.active, (el) => el.bg(t.selected ?? t.raised)).hover((x) => x.bg(t.hover)).tooltip(s.name)
+            .on_click(() => run("space.select", { id: s.id }))
+            .on_mouse_down("right", () => this.spaceMenu(s))
+            .child(s.status ? this.statusIcon(t, s.status, 8) : div().size(9).rounded(3).bg(fill(s))))]));
     }
     const mac = window()?.platform === "macos" && !window()?.fullscreen;
     const collapsed = new Set(shared("sessions.collapsed") ?? []);
     const rows = [];
-    for (const s of all) {
-      const shown = s.tabs.filter((tab) => !tab.settled || tab.status === "blocked" || tab.active);
-      // A collapsed space still shows the tabs waiting on you.
-      const open = collapsed.has(s.id) ? shown.filter((tab) => tab.status === "blocked") : shown;
-      rows.push(this.spaceGroup(t, s, [this.spaceRow(t, s, fill(s), shown.length > 0 ? collapsed.has(s.id) : null),
-        ...open.map((tab) => this.tabRow(t, s, tab))]));
+    for (const [i, g] of groups.entries()) {
+      if (split) rows.push(this.machineHead(t, g.machine, i === 0));
+      for (const s of g.spaces) {
+        const shown = s.tabs.filter((tab) => !tab.settled || tab.status === "blocked" || tab.active);
+        // A collapsed space still shows the tabs waiting on you.
+        const open = collapsed.has(s.id) ? shown.filter((tab) => tab.status === "blocked") : shown;
+        rows.push(this.spaceGroup(t, s, [this.spaceRow(t, s, fill(s), shown.length > 0 ? collapsed.has(s.id) : null),
+          ...open.map((tab) => this.tabRow(t, s, tab))]));
+      }
     }
     return v_flex().size_full().min_h(0).text_size(13)
       .on_window_mouse_move((e, cx) => { if (e.pressed_button !== "left" && this.press) { this.press = null; cx.notify(); } })
@@ -1974,7 +2005,7 @@ export default class Notes extends View {
         .overflow_y_scrollbar().track_scroll(this.sideScroll)
         .on_mouse_up("left", (_e, cx) => { this.press = null; cx.notify(); })
         .children(rows)
-        .child(this.dropEnd(t)))
+        .child(this.dropEnd(t, groups.at(-1)?.machine ?? null)))
       .when(this.usage.length > 0, (el) => el.child(v_flex().flex_none().mx(14).pb(10).gap(4).text_size(11.5).text_color(t.dim)
         .child(div().h(1).bg(t.border).mb(4))
         .children(this.usage.map(([provider, rows]) => v_flex().gap(3)
@@ -1986,15 +2017,17 @@ export default class Notes extends View {
   }
 
   // The blank space under the last space: dropping a dragged space there moves it to the end.
-  dropEnd(t) {
+  // Spaces stay on their machine, so only one from the last machine can go there.
+  dropEnd(t, machine) {
     const p = this.press;
+    const fits = (p) => p && !p.tab && p.over === "end" && (p.machine ?? null) === machine;
     return div().id("sessions-drop-end").relative().flex_1().min_h(24)
-      .when(!p?.tab && p?.over === "end", (el) => el.child(div().absolute().top(0).left(0).right(0).h(2).bg(t.accent)))
+      .when(fits(p), (el) => el.child(div().absolute().top(0).left(0).right(0).h(2).bg(t.accent)))
       .on_mouse_move((_e, cx) => { if (this.press && this.press.over !== "end") { this.press.over = "end"; cx.notify(); } })
       .on_mouse_up("left", (_e, cx) => {
         const p = this.press;
         this.press = null;
-        if (!p?.tab && p?.over === "end") run("space.move", { id: p.id, index: spaces().length });
+        if (fits(p)) run("space.move", { id: p.id, index: spaces().length });
         cx.notify();
       });
   }
@@ -2004,11 +2037,12 @@ export default class Notes extends View {
     const p = this.press;
     const movingSpace = p && !p.tab;
     const over = p && p.over === s.id && p.id !== s.id;
+    const sameMachine = (p?.machine ?? null) === (s.machine ?? null);
     const from = movingSpace ? spaces().findIndex((x) => x.id === p.id) : -1;
     return v_flex().id(`sessions-group-${s.id}`).relative().gap(1)
       .when(movingSpace && p.id === s.id && p.over !== s.id, (el) => el.opacity(0.5))
-      .when(over && p.tab && p.machine === s.machine, (el) => el.rounded(6).bg(alpha(t.accent, "30")))
-      .when(over && movingSpace, (el) => el.child(div().absolute().left(0).right(0).h(2).bg(t.accent)
+      .when(over && p.tab && sameMachine, (el) => el.rounded(6).bg(alpha(t.accent, "30")))
+      .when(over && movingSpace && sameMachine, (el) => el.child(div().absolute().left(0).right(0).h(2).bg(t.accent)
         .when(from < s.index - 1, (x) => x.bottom(0)).when(from > s.index - 1, (x) => x.top(0))))
       .on_mouse_move((_e, cx) => { if (this.press && this.press.over !== s.id) { this.press.over = s.id; cx.notify(); } })
       .on_mouse_up("left", (_e, cx) => {
@@ -2016,8 +2050,9 @@ export default class Notes extends View {
         this.press = null;
         if (p?.tab) {
           if (p.id !== s.id && p.over === s.id) this.moveTab(p, s, cx);
-        } else if (p && p.id !== s.id && p.over === s.id) run("space.move", { id: p.id, index: s.index });
-        else if (p?.id === s.id) run("space.select", { id: s.id });
+        } else if (p && p.id !== s.id && p.over === s.id) {
+          if ((p.machine ?? null) === (s.machine ?? null)) run("space.move", { id: p.id, index: s.index });
+        } else if (p?.id === s.id) run("space.select", { id: s.id });
         cx.notify();
       })
       .children(rows);
@@ -2046,7 +2081,7 @@ export default class Notes extends View {
     return h_flex().id(`sessions-space-${s.id}`).h(30).px(8).gap(9).items_center().rounded(6).cursor_pointer()
       .when(s.active, (el) => el.bg(t.selected ?? t.raised))
       .when(!s.active, (el) => el.hover((x) => x.bg(t.hover)))
-      .on_mouse_down("left", () => { this.press = { id: s.id, over: s.id }; })
+      .on_mouse_down("left", () => { this.press = { id: s.id, over: s.id, machine: s.machine }; })
       .on_mouse_move((_e, cx) => {
         if (this.press?.overTab) { this.press.overTab = null; cx.notify(); }
       })

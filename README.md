@@ -56,6 +56,8 @@ also replaces Herdr's Spaces and Agents lists with one list of every space and i
   where it will land. Drag a tab onto another space’s name or tabs on the same machine to
   move it there with all its panes. The destination expands. Moving the last tab closes the
   empty space and leaves its notes on disk. Drag a space by its name to reorder it.
+  With spaces on more than one machine, each machine's spaces sit under its name, and a space can only
+  be reordered within its machine.
   Herdr's + button and right-click space menu still work.
   The expanded sidebar shows the latest Codex and Claude usage percentages at the bottom. Hover over
   a limit for its local reset time. Every 30 seconds while visible, Python 3 checks recent
